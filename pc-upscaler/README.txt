@@ -19,8 +19,8 @@ Files
   config.json          Settings: Rip Station's address, the TV Shows drive, the model, the encoder and quality.
   key.txt              Rip Station's permission for this PC (made when you press "Let it in").
   logs\               One log file per month.
-  tools\              Video2X 6.4.0 and FFmpeg 9.1, and tools\vs: portable VapourSynth R82 with vs-mlrt
-                       v15.16 (TensorRT 10.16, the realesr-animevideov3 model, BestSource). Python for it is
+  tools\              Video2X 6.4.0 and FFmpeg 9.1, and tools\vs: portable VapourSynth R79 with vs-mlrt
+                       v15.16 (TensorRT 10.16, the realesr-animevideov3 model, FFMS2 5.0). Python for it is
                        downloaded from python.org the first time.
   work\               Temporary files while an episode is being upscaled. Cleared after each one.
 

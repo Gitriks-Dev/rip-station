@@ -9,9 +9,10 @@
 # with -Slot 2. Each copy asks Rip Station for its own episode.
 param([switch]$SelfTest, [int]$Slot = 1)
 $ErrorActionPreference = 'Stop'
-$Version = '1.3.0'
+$Version = '1.3.4'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Me = $MyInvocation.MyCommand.Path
+$MyStamp = (Get-Item -LiteralPath $Me).LastWriteTimeUtc       # a newer script file = restart when idle
 try { $Host.UI.RawUI.WindowTitle = 'Pokémon Upscaler' + $(if ($Slot -gt 1) { " ($Slot)" } else { '' }) } catch {}
 
 # ---------- one copy per slot ----------
@@ -54,6 +55,19 @@ function Log($msg) {
     for ($i = 0; $i -lt 5; $i++) {                       # the other slot may be writing to the same log
         try { Add-Content -Encoding UTF8 -Path $file -Value $line; return } catch { Start-Sleep -Milliseconds 200 }
     }
+}
+
+function Restart-IfUpdated {
+    # Called only between episodes: when a new version of this script was copied in, start it and stop this copy.
+    # Slot 1 starts the new slot 1 (which starts the other slots again); the other slots just stop.
+    try { $now = (Get-Item -LiteralPath $Me).LastWriteTimeUtc } catch { return }
+    if ($now -eq $MyStamp) { return }
+    if ($Slot -ne 1) { Log 'A new version of the upscaler was installed. This copy stops (slot 1 starts it again).'; exit }
+    Log 'A new version of the upscaler was installed. Restarting it.'
+    try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch {}
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -ArgumentList ('--headless "' + $ps + '" -NoProfile -ExecutionPolicy Bypass -File "' + $Me + '"') -WorkingDirectory $Here
+    exit
 }
 
 function Start-OtherSlots {
@@ -251,7 +265,7 @@ function Use-Trt {
     return $true
 }
 
-function Upscale-Trt($pre, $up, $outW, $outH, $frames) {
+function Upscale-Trt($pre, $up, $outW, $outH, $frames, $rate) {
     # vspipe (VapourSynth) reads the prepared video, runs Real-ESRGAN 4x with TensorRT in half precision, shrinks it to
     # 1440x1080 (BT.709) and pipes it to ffmpeg's NVENC encoder. The first run builds the TensorRT engine for this card
     # (a few minutes); only one copy builds at a time, the other waits.
@@ -261,7 +275,7 @@ function Upscale-Trt($pre, $up, $outW, $outH, $frames) {
 import vapoursynth as vs
 import vsmlrt
 core = vs.core
-clip = core.bs.VideoSource(source=r'$pre', cachemode=0)
+clip = core.ffms2.Source(source=r'$pre', cache=False, fpsnum=$($rate[0]), fpsden=$($rate[1]))
 clip = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s='170m')
 clip = vsmlrt.RealESRGAN(clip, model=vsmlrt.RealESRGANModel.animevideov3,
     backend=vsmlrt.Backend.TRT(fp16=True, num_streams=2, output_format=1, device_id=$Gpu))
@@ -419,7 +433,9 @@ function Process-Episode($dvd, $pre, $up, $fin) {
     $script:UsedEngine = 'Video2X'
     if (Use-Trt) {
         try {
-            [void](Upscale-Trt $pre $up $outW $outH $frames)
+            $rs = (& $Ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 $pre | Select-Object -First 1)
+            $rate = if ("$rs" -match '^(\d+)/(\d+)') { @([int]$Matches[1], [int]$Matches[2]) } else { @(24000, 1001) }
+            [void](Upscale-Trt $pre $up $outW $outH $frames $rate)
             $script:UsedEngine = 'TensorRT'
         } catch {
             if ($_.Exception.Message -like 'STOP:*') { throw }
@@ -449,8 +465,44 @@ function Process-Episode($dvd, $pre, $up, $fin) {
 
 # ---------- self test: a made-up DVD clip through the same steps ----------
 function New-TestClip($dvd) {
-    & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=720x480:rate=60000/1001,format=yuv420p' -f lavfi -i 'sine=frequency=440:sample_rate=48000' `
-        -t 30 -vf 'interlace=scan=tff,setdar=4/3' -c:v mpeg2video -flags +ildct+ilme -b:v 6M -c:a ac3 -ac 2 -b:a 192k $dvd
+    $err = $dvd + '.err.txt'
+    $a = '-hide_banner -loglevel error -y -f lavfi -i testsrc2=size=720x480:rate=60000/1001,format=yuv420p -f lavfi -i sine=frequency=440:sample_rate=48000 ' +
+         '-t 30 -vf interlace=scan=tff,setdar=4/3 -c:v mpeg2video -flags +ildct+ilme -b:v 6M -c:a ac3 -ac 2 -b:a 192k "' + $dvd + '"'
+    for ($i = 1; $i -le 2 -and -not (Test-Path $dvd); $i++) {
+        $p = Start-Process -FilePath $Ffmpeg -ArgumentList $a -NoNewWindow -PassThru -Wait -RedirectStandardError $err -RedirectStandardOutput ($dvd + '.out.txt')
+        if (-not (Test-Path $dvd)) { Log ("  test clip try {0} failed (exit {1}): {2}" -f $i, $p.ExitCode, ((Get-Content $err -ErrorAction SilentlyContinue) -join ' | ')); Start-Sleep 3 }
+    }
+}
+
+function Diag-Trt {
+    # What's wrong with TensorRT: the graphics driver, and whether VapourSynth can load the TensorRT plugin
+    if ($NvSmi) { try { $d = & $NvSmi --query-gpu=name,driver_version --format=csv,noheader 2>$null; Log "  diagnosis: graphics card and driver: $d" } catch {} }
+    $diag = Join-Path $script:Dir 'diag.vpy'
+    $py = @'
+import os, sys
+import vapoursynth as vs
+core = vs.core
+p = os.path.join(os.path.dirname(vs.__file__), 'plugins')
+print('vapoursynth', vs.__version__, 'python', sys.version.split()[0], file=sys.stderr)
+for dll in ('vstrt.dll', 'ffms2.dll'):
+    try:
+        core.std.LoadPlugin(os.path.join(p, dll)); print('loaded', dll, file=sys.stderr)
+    except Exception as e:
+        print('LoadPlugin', dll, '-', e, file=sys.stderr)
+print('plugins:', ' '.join(sorted(x.namespace for x in core.plugins())), file=sys.stderr)
+try:
+    print('trt version:', core.trt.Version(), file=sys.stderr)
+    print('trt device:', core.trt.DeviceProperties(0), file=sys.stderr)
+except Exception as e:
+    print('trt not usable -', e, file=sys.stderr)
+core.std.BlankClip(length=1).set_output()
+'@
+    [IO.File]::WriteAllText($diag, $py, (New-Object Text.UTF8Encoding $false))
+    $o = Join-Path $script:Dir 'diag.out.txt'; $e = Join-Path $script:Dir 'diag.err.txt'
+    try {
+        $p = Start-Process -FilePath $VsPipe -ArgumentList ('--info "' + $diag + '" -') -NoNewWindow -PassThru -Wait -RedirectStandardOutput $o -RedirectStandardError $e
+        foreach ($l in @(Get-Content $e -ErrorAction SilentlyContinue) + @(Get-Content $o -ErrorAction SilentlyContinue) | Where-Object { $_ } | Select-Object -First 40) { Log "  diagnosis: $l" }
+    } catch { Log "  diagnosis: vspipe didn't run: $($_.Exception.Message)" }
 }
 
 function Check-Trt {
@@ -470,8 +522,21 @@ function Check-Trt {
         if ($script:UsedEngine -eq 'TensorRT') {
             Set-Content -Encoding ASCII -Path (Join-Path $VsDir 'trt-ok.txt') -Value ('{0}  {1:N1} fps' -f (Get-Date -Format s), $script:UpFps)
             Log ('TensorRT works: {0:N1} fps on the graphics card (check took {1:N0} s)' -f $script:UpFps, ((Get-Date) - $t0).TotalSeconds)
-        } else { Log 'TensorRT check: it used Video2X instead (see the lines above).' }
-    } catch { Log "TensorRT check failed: $($_.Exception.Message)" }
+        } else { Log 'TensorRT check: it used Video2X instead (see the lines above).'; Diag-Trt }
+    } catch {
+        Log "TensorRT check failed: $($_.Exception.Message)"
+        Diag-Trt
+        # Is Video2X itself fine? Try it on the same clip at 24 fps and at 30 fps
+        foreach ($try24 in $true, $false) {
+            $keepTrt = $script:TrtOff; $keepIvtc = $Ivtc
+            $script:TrtOff = $true; $script:Ivtc = $try24
+            try {
+                Process-Episode $dvd (Join-Path $script:Dir ('v2x-pre-' + $try24 + '.mkv')) (Join-Path $script:Dir ('v2x-up-' + $try24 + '.mkv')) (Join-Path $script:Dir ('v2x-fin-' + $try24 + '.mkv'))
+                Log ("  diagnosis: Video2X works at {0} ({1:N1} fps)" -f $(if ($try24) { '24 fps' } else { '30 fps' }), $script:UpFps)
+            } catch { Log ("  diagnosis: Video2X fails at {0}: {1}" -f $(if ($try24) { '24 fps' } else { '30 fps' }), $_.Exception.Message) }
+            finally { $script:TrtOff = $keepTrt; $script:Ivtc = $keepIvtc }
+        }
+    }
     finally {
         $script:Checking = $false; $script:Item = $null
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $script:Dir
@@ -524,6 +589,7 @@ trap { Log "The upscaler stopped because of an error: $($_.Exception.Message) (l
 if ($Slot -gt 1) { Start-Sleep 20 }                       # let slot 1 take the first episode
 while ($true) {
     try {
+        Restart-IfUpdated                                   # between episodes: pick up a newly installed version
         if ($Slot -gt 1) {
             # the extra copies stop when slot 1 is gone (Uninstall) or "atOnce" was lowered
             if (-not (SlotRunning 1)) { Log 'Slot 1 is not running. This copy stops.'; exit }

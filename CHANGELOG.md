@@ -11,6 +11,15 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.8.1] - 2026-12-06
+
+### Fixed
+- **TensorRT upscaling now actually runs.** The newest VapourSynth (R82) no longer loads the TensorRT plugin, so the upscaler fell back to Video2X. It now uses VapourSynth R79, the last version that loads it, and reads the video with FFMS2. On the RTX 5080 it upscales at about 216 frames per second, up from 34 with Video2X. Pokémon Upscaler 1.3.4.
+
+### Added
+- **The Pokémon Upscaler updates itself.** When a new version of its script is copied to the PC, it restarts itself between episodes, so there's no need to run Install.cmd again.
+- When the TensorRT check fails, the upscaler's log now says why: the graphics driver version, which plugins VapourSynth could load, and whether Video2X works on the same test clip.
+
 ## [24.8.0] - 2026-12-06
 
 ### Added
