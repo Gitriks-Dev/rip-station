@@ -9,7 +9,7 @@
 # with -Slot 2. Each copy asks Rip Station for its own episode.
 param([switch]$SelfTest, [int]$Slot = 1)
 $ErrorActionPreference = 'Stop'
-$Version = '1.2.0'
+$Version = '1.3.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Me = $MyInvocation.MyCommand.Path
 try { $Host.UI.RawUI.WindowTitle = 'Pokémon Upscaler' + $(if ($Slot -gt 1) { " ($Slot)" } else { '' }) } catch {}
@@ -35,6 +35,10 @@ $Quality  = [int](Opt 'quality' 18)
 $Gpu      = [int](Opt 'gpu' 0)                                   # which graphics card nvidia-smi reports on
 $AtOnce   = [Math]::Max(1, [Math]::Min(4, [int](Opt 'atOnce' 2)))  # episodes upscaled at the same time
 $Ivtc     = [bool](Opt 'ivtc' $true)                             # undo the DVD's 3:2 pulldown (back to 23.976 fps)
+$Engine   = Opt 'engine' 'tensorrt'                              # tensorrt (VapourSynth + vs-mlrt) or video2x
+$VsDir    = Join-Path $Here 'tools\vs'                           # portable VapourSynth with the TensorRT plugin
+$VsPipe   = Join-Path $VsDir 'Lib\site-packages\vapoursynth\vspipe.exe'
+$TrtOff   = $false                                               # set when TensorRT can't run on this PC
 $PcName   = Opt 'name' $env:COMPUTERNAME
 $Ffmpeg   = Join-Path $Here 'tools\ffmpeg\bin\ffmpeg.exe'
 $Ffprobe  = Join-Path $Here 'tools\ffmpeg\bin\ffprobe.exe'
@@ -158,6 +162,7 @@ function Report($pct, $step, $fps, $eta, [switch]$Force) {
     if (-not $Force -and ((Get-Date) - $script:LastReport).TotalSeconds -lt 5) { return }
     $script:LastReport = Get-Date
     $script:Hw = Hw
+    if ($script:Checking) { return }                    # the TensorRT check at start-up: nothing to report
     if ($SelfTest) {
         Log ('  {0}: {1:N1}%{2}{3}  pc: {4}' -f $step, $pct, $(if ($fps) { ", $fps fps" } else { '' }), $(if ($eta -ge 0) { ", $eta s left" } else { '' }), (($script:Hw.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
         return
@@ -213,6 +218,136 @@ function Copy-WithProgress($src, $dst, $step, $from, $span) {
             Report ($from + $span * $done / [Math]::Max(1, $total)) $step 0 $eta
         }
     } finally { $in.Close(); $outS.Close() }
+}
+
+# ---------- TensorRT: the same Real-ESRGAN model, compiled for this graphics card ----------
+function Ensure-Python {
+    # VapourSynth needs Python next to it. The embeddable Python (about 11 MB) is downloaded once from python.org.
+    if (Test-Path (Join-Path $VsDir 'python.exe')) { return }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+    $zip = Join-Path $VsDir 'python-embed.zip'
+    $got = $null
+    foreach ($minor in 14, 13) {
+        for ($p = 12; $p -ge 0 -and -not $got; $p--) {
+            $u = "https://www.python.org/ftp/python/3.$minor.$p/python-3.$minor.$p-embed-amd64.zip"
+            try { $oldPP = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $zip -TimeoutSec 120; $got = "3.$minor.$p" }
+            catch { Remove-Item -Force -ErrorAction SilentlyContinue $zip } finally { $ProgressPreference = $oldPP }
+        }
+        if ($got) { break }
+    }
+    if (-not $got) { throw "couldn't download Python from python.org" }
+    Expand-Archive -LiteralPath $zip -DestinationPath $VsDir -Force
+    Remove-Item -Force $zip
+    $pth = Get-ChildItem -Path $VsDir -Filter 'python3*._pth' | Select-Object -First 1
+    if (-not $pth) { throw 'the Python download has no ._pth file' }
+    Add-Content -Encoding ASCII -Path $pth.FullName -Value 'Lib\site-packages'
+    Log "Installed Python $got for VapourSynth in $VsDir"
+}
+
+function Use-Trt {
+    if ($script:TrtOff -or $Engine -ne 'tensorrt' -or $Model -ne 'realesr-animevideov3') { return $false }
+    if (-not (Test-Path $VsPipe)) { return $false }
+    try { Ensure-Python } catch { Log "TensorRT can't be used: $($_.Exception.Message). Using Video2X."; $script:TrtOff = $true; return $false }
+    return $true
+}
+
+function Upscale-Trt($pre, $up, $outW, $outH, $frames) {
+    # vspipe (VapourSynth) reads the prepared video, runs Real-ESRGAN 4x with TensorRT in half precision, shrinks it to
+    # 1440x1080 (BT.709) and pipes it to ffmpeg's NVENC encoder. The first run builds the TensorRT engine for this card
+    # (a few minutes); only one copy builds at a time, the other waits.
+    $vpy = Join-Path $script:Dir 'upscale.vpy'
+    $vsErr = Join-Path $script:Dir 'vspipe.err.txt'
+    $py = @"
+import vapoursynth as vs
+import vsmlrt
+core = vs.core
+clip = core.bs.VideoSource(source=r'$pre', cachemode=0)
+clip = core.resize.Bicubic(clip, format=vs.RGBH, matrix_in_s='170m')
+clip = vsmlrt.RealESRGAN(clip, model=vsmlrt.RealESRGANModel.animevideov3,
+    backend=vsmlrt.Backend.TRT(fp16=True, num_streams=2, output_format=1, device_id=$Gpu))
+clip = core.resize.Spline36(clip, width=$outW, height=$outH, format=vs.YUV420P10, matrix_s='709')
+clip.set_output()
+"@
+    [IO.File]::WriteAllText($vpy, $py, (New-Object Text.UTF8Encoding $false))
+    $enc = "-c:v $Encoder -crf $Quality -preset medium -pix_fmt yuv420p10le"
+    if ($Encoder -like '*nvenc*') { $enc = "-c:v $Encoder -preset p6 -tune hq -rc vbr -cq $Quality -b:v 0 -pix_fmt p010le -profile:v main10" }
+    $line = '/s /c ""' + $VsPipe + '" -c y4m -p "' + $vpy + '" - 2>"' + $vsErr + '" | "' + $Ffmpeg + '" -hide_banner -y -f yuv4mpegpipe -i - ' + $enc +
+            ' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv "' + $up + '""'
+    $out = Join-Path $script:Dir 'trt.out.txt'; $err = Join-Path $script:Dir 'trt.err.txt'
+
+    $build = New-Object System.Threading.Mutex($false, 'Global\PokemonUpscalerTrtBuild')
+    $script:TrtHeld = $false
+    $t0 = Get-Date
+    while (-not $script:TrtHeld) {
+        try { $script:TrtHeld = $build.WaitOne(3000) } catch [System.Threading.AbandonedMutexException] { $script:TrtHeld = $true }
+        if (-not $script:TrtHeld) { Report 10 'Waiting while the other copy prepares the graphics card' 0 -1 }
+    }
+    $tStart = Get-Date; $script:TrtFirst = $null; $script:UpFps = 0
+    try {
+        $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList $line -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $p.Handle
+        try {
+            while (-not $p.HasExited) {
+                Start-Sleep -Milliseconds 1500
+                $t = TailText $vsErr
+                $m = [regex]::Matches($t, 'Frame:\s*(\d+)/(\d+)')
+                $done = 0; $tot = $frames
+                if ($m.Count) { $last = $m[$m.Count - 1]; $done = [int]$last.Groups[1].Value; if ([int]$last.Groups[2].Value -gt 0) { $tot = [int]$last.Groups[2].Value } }
+                if ($done -gt 0 -and -not $script:TrtFirst) {
+                    $script:TrtFirst = Get-Date
+                    if ($script:TrtHeld) { $build.ReleaseMutex(); $script:TrtHeld = $false }
+                    Log ('  TensorRT ready after {0:N0} s' -f ((Get-Date) - $tStart).TotalSeconds)
+                }
+                if (-not $script:TrtFirst) {
+                    $step = if (((Get-Date) - $tStart).TotalSeconds -gt 25) { 'Preparing the graphics card (first time only, a few minutes)' } else { 'Starting TensorRT' }
+                    Report 10 $step 0 -1
+                    continue
+                }
+                $el = ((Get-Date) - $script:TrtFirst).TotalSeconds
+                $fps = if ($el -gt 0) { [math]::Round($done / $el, 1) } else { 0 }
+                $script:UpFps = $fps
+                $frac = if ($tot -gt 0) { [Math]::Min(1, $done / $tot) } else { 0 }
+                $eta = if ($fps -gt 0 -and $tot -gt 0) { [int](($tot - $done) / $fps) } else { -1 }
+                Report (10 + 85 * $frac) 'Upscaling on the graphics card (TensorRT)' $fps $eta
+            }
+            $p.WaitForExit()
+        } catch {
+            try { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}
+            try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
+            throw
+        }
+        if ($p.ExitCode -ne 0 -or -not (Test-Path $up)) {
+            $why = ((TailText $vsErr) -replace 'Frame:\s*\d+/\d+(\s*\([\d.]+ fps\))?', '' -replace '[\r\n]+', ' | ').Trim(' |')
+            if (-not $why) { $why = ((TailText $err) -replace '[\r\n]+', ' | ').Trim(' |') }
+            if ($why.Length -gt 600) { $why = '...' + $why.Substring($why.Length - 600) }
+            throw "TensorRT upscale failed (exit $($p.ExitCode)): $why"
+        }
+    } finally {
+        if ($script:TrtHeld) { try { $build.ReleaseMutex() } catch {}; $script:TrtHeld = $false }
+        $build.Dispose()
+    }
+    return $(if ($script:TrtFirst) { $true } else { $false })
+}
+
+function Upscale-V2x($pre, $up, $frames) {
+    $enc = @('-c', $Encoder)
+    if ($Encoder -like '*nvenc*') { $enc += @('-e', 'preset=p6', '-e', 'tune=hq', '-e', 'rc=vbr', '-e', "cq=$Quality") }
+    elseif ($Encoder -eq 'libx265') { $enc += @('-e', "crf=$Quality", '-e', 'preset=medium') }
+    $tUp = Get-Date
+    $script:UpFps = 0
+    Run-Tool $V2x (@('-i', $pre, '-o', $up, '-p', 'realesrgan', '-s', '2', '--realesrgan-model', $Model, '--pix-fmt', 'p010le') + $enc) 'upscale' {
+        param($o, $e)
+        $t = TailText $o                                   # Video2X writes 'frame=123/39600 (0.31%); fps=40.1; ...'
+        $m = [regex]::Matches($t, 'frame=(\d+)/(\d+)')
+        $done = 0; $tot = $frames
+        if ($m.Count) { $last = $m[$m.Count - 1]; $done = [int]$last.Groups[1].Value; if ([int]$last.Groups[2].Value -gt 0) { $tot = [int]$last.Groups[2].Value } }
+        $el = ((Get-Date) - $tUp).TotalSeconds
+        $fps = if ($el -gt 0 -and $done -gt 0) { [math]::Round($done / $el, 1) } else { 0 }
+        $script:UpFps = $fps
+        $frac = if ($tot -gt 0) { [Math]::Min(1, $done / $tot) } else { 0 }
+        $eta = if ($fps -gt 0 -and $tot -gt 0) { [int](($tot - $done) / $fps) } else { -1 }
+        Report (10 + 85 * $frac) 'Upscaling on the graphics card' $fps $eta
+    }
 }
 
 function Do-Item($it) {
@@ -281,29 +416,26 @@ function Process-Episode($dvd, $pre, $up, $fin) {
     # 4. upscale on the graphics card (10-95%)
     $frames = 0
     try { $pi = & $Ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 $pre; $frames = [int]($pi | Select-Object -First 1) } catch {}
-    $enc = @('-c', $Encoder)
-    if ($Encoder -like '*nvenc*') { $enc += @('-e', 'preset=p6', '-e', 'tune=hq', '-e', 'rc=vbr', '-e', "cq=$Quality") }
-    elseif ($Encoder -eq 'libx265') { $enc += @('-e', "crf=$Quality", '-e', 'preset=medium') }
-    $tUp = Get-Date
-    $script:UpFps = 0
-    Run-Tool $V2x (@('-i', $pre, '-o', $up, '-p', 'realesrgan', '-s', '2', '--realesrgan-model', $Model, '--pix-fmt', 'p010le') + $enc) 'upscale' {
-        param($o, $e)
-        $t = TailText $o                                   # Video2X writes 'frame=123/39600 (0.31%); fps=40.1; ...'
-        $m = [regex]::Matches($t, 'frame=(\d+)/(\d+)')
-        $done = 0; $tot = $frames
-        if ($m.Count) { $last = $m[$m.Count - 1]; $done = [int]$last.Groups[1].Value; if ([int]$last.Groups[2].Value -gt 0) { $tot = [int]$last.Groups[2].Value } }
-        $el = ((Get-Date) - $tUp).TotalSeconds
-        $fps = if ($el -gt 0 -and $done -gt 0) { [math]::Round($done / $el, 1) } else { 0 }
-        $script:UpFps = $fps
-        $frac = if ($tot -gt 0) { [Math]::Min(1, $done / $tot) } else { 0 }
-        $eta = if ($fps -gt 0 -and $tot -gt 0) { [int](($tot - $done) / $fps) } else { -1 }
-        Report (10 + 85 * $frac) 'Upscaling on the graphics card' $fps $eta
+    $script:UsedEngine = 'Video2X'
+    if (Use-Trt) {
+        try {
+            [void](Upscale-Trt $pre $up $outW $outH $frames)
+            $script:UsedEngine = 'TensorRT'
+        } catch {
+            if ($_.Exception.Message -like 'STOP:*') { throw }
+            $script:TrtFails = 1 + [int]$script:TrtFails
+            Log "  $($_.Exception.Message)"
+            if ($script:TrtFails -ge 2) { $script:TrtOff = $true; Log '  TensorRT failed twice: this copy uses Video2X from now on (restart the upscaler to try again).' }
+            Log '  Upscaling this episode with Video2X instead.'
+            Remove-Item -Force -ErrorAction SilentlyContinue $up
+        }
     }
+    if ($script:UsedEngine -ne 'TensorRT') { Upscale-V2x $pre $up $frames }
 
     # 5. put the sound, subtitles and chapters back (95-96%)
     Report 95 'Adding the sound and subtitles' 0 -1 -Force
     Run-Tool $Ffmpeg @('-hide_banner', '-y', '-i', $up, '-i', $dvd, '-map', '0:v:0', '-map', '1:a?', '-map', '1:s?', '-map_chapters', '1', '-map_metadata', '1',
-        '-c', 'copy', '-metadata:s:v:0', "title=1080p Upscale ($Model)", '-metadata:s:v:0', 'language=eng', $fin) 'mux' { param($o, $e) Report 95.5 'Adding the sound and subtitles' 0 -1 }
+        '-c', 'copy', '-metadata:s:v:0', "title=1080p Upscale ($Model, $($script:UsedEngine))", '-metadata:s:v:0', 'language=eng', $fin) 'mux' { param($o, $e) Report 95.5 'Adding the sound and subtitles' 0 -1 }
     $chk = Probe $fin
     $fv = $chk.streams | Where-Object { $_.codec_type -eq 'video' } | Select-Object -First 1
     $fd = [double]$chk.format.duration
@@ -312,10 +444,40 @@ function Process-Episode($dvd, $pre, $up, $fin) {
     $na = @($info.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
     $nf = @($chk.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
     if ($na -ne $nf) { throw "Sound tracks went missing ($nf of $na)" }
-    Log ("  upscaled: {0}x{1}, {2:N0} s, {3:N2} GB, {4:N1} fps on the graphics card" -f $fv.width, $fv.height, $fd, ((Get-Item $fin).Length / 1GB), $script:UpFps)
+    Log ("  upscaled: {0}x{1}, {2:N0} s, {3:N2} GB, {4:N1} fps on the graphics card with {5}" -f $fv.width, $fv.height, $fd, ((Get-Item $fin).Length / 1GB), $script:UpFps, $script:UsedEngine)
 }
 
 # ---------- self test: a made-up DVD clip through the same steps ----------
+function New-TestClip($dvd) {
+    & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=720x480:rate=60000/1001,format=yuv420p' -f lavfi -i 'sine=frequency=440:sample_rate=48000' `
+        -t 30 -vf 'interlace=scan=tff,setdar=4/3' -c:v mpeg2video -flags +ildct+ilme -b:v 6M -c:a ac3 -ac 2 -b:a 192k $dvd
+}
+
+function Check-Trt {
+    # Once, at start-up: build the TensorRT engine and time it on a made-up clip, so the first real episode doesn't wait
+    Log 'Checking TensorRT on a made-up 30-second clip (the first time it prepares the graphics card, a few minutes)'
+    $script:Checking = $true
+    $script:Item = @{ id = 'trt-check' }
+    $script:Dir = Join-Path $Work 'trt-check'
+    try {
+        if (Test-Path $script:Dir) { Remove-Item -Recurse -Force $script:Dir }
+        New-Item -ItemType Directory -Force -Path $script:Dir | Out-Null
+        $dvd = Join-Path $script:Dir 'dvd.mkv'
+        New-TestClip $dvd
+        if (-not (Test-Path $dvd)) { throw 'could not make the test clip' }
+        $t0 = Get-Date
+        Process-Episode $dvd (Join-Path $script:Dir 'prepared.mkv') (Join-Path $script:Dir 'upscaled.mkv') (Join-Path $script:Dir 'final.mkv')
+        if ($script:UsedEngine -eq 'TensorRT') {
+            Set-Content -Encoding ASCII -Path (Join-Path $VsDir 'trt-ok.txt') -Value ('{0}  {1:N1} fps' -f (Get-Date -Format s), $script:UpFps)
+            Log ('TensorRT works: {0:N1} fps on the graphics card (check took {1:N0} s)' -f $script:UpFps, ((Get-Date) - $t0).TotalSeconds)
+        } else { Log 'TensorRT check: it used Video2X instead (see the lines above).' }
+    } catch { Log "TensorRT check failed: $($_.Exception.Message)" }
+    finally {
+        $script:Checking = $false; $script:Item = $null
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $script:Dir
+    }
+}
+
 if ($SelfTest) {
     ShowWindow $true
     $out = Join-Path $LogDir 'self-test-tools.txt'
@@ -324,6 +486,7 @@ if ($SelfTest) {
     '----- video2x --version' | Add-Content $out; & $V2x --version *>> $out
     '----- ffmpeg nvenc encoders' | Add-Content $out; & $Ffmpeg -hide_banner -encoders 2>$null | Select-String 'nvenc' | Add-Content $out
     Log "Self test: tool details saved to $out"
+    Log "Self test: engine setting '$Engine', TensorRT available: $(Use-Trt)"
     Awake $true; Awake $false
     Log 'Self test: keep-awake works'
     $script:Item = @{ id = 'selftest' }
@@ -332,8 +495,7 @@ if ($SelfTest) {
     New-Item -ItemType Directory -Force -Path $script:Dir | Out-Null
     $dvd = Join-Path $script:Dir 'dvd.mkv'
     Log 'Self test: making a 30-second interlaced DVD-size clip with sound'
-    & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=720x480:rate=60000/1001,format=yuv420p' -f lavfi -i 'sine=frequency=440:sample_rate=48000' `
-        -t 30 -vf 'interlace=scan=tff,setdar=4/3' -c:v mpeg2video -flags +ildct+ilme -b:v 6M -c:a ac3 -ac 2 -b:a 192k $dvd
+    New-TestClip $dvd
     if (-not (Test-Path $dvd)) { Log 'SELF TEST FAILED: could not make the test clip (see the red lines above)'; Read-Host | Out-Null; exit }
     $t0 = Get-Date
     try {
@@ -348,7 +510,7 @@ if ($SelfTest) {
 }
 
 # ---------- main loop ----------
-Log "Pokémon Upscaler $Version started. Rip Station: $RS, TV Shows: $TvRoot, model: $Model, encoder: $Encoder, episodes at once: $AtOnce, 24 fps: $Ivtc"
+Log "Pokémon Upscaler $Version started. Rip Station: $RS, TV Shows: $TvRoot, model: $Model, engine: $Engine, encoder: $Encoder, episodes at once: $AtOnce, 24 fps: $Ivtc"
 foreach ($t in @($Ffmpeg, $Ffprobe, $V2x)) { if (-not (Test-Path $t)) { Log "Missing $t - the tools aren't installed."; Start-Sleep 30; exit 1 } }
 if (-not (Test-Path $TvRoot)) {
     # the mapped drive may not be connected yet at sign-in: use its network path instead
@@ -356,6 +518,7 @@ if (-not (Test-Path $TvRoot)) {
     $unc = (Get-ItemProperty -Path "HKCU:\Network\$letter" -ErrorAction SilentlyContinue).RemotePath
     if ($unc) { $TvRoot = $unc.TrimEnd('\') + '\'; Log "Using $TvRoot for TV Shows" }
 }
+if ($Slot -eq 1 -and (Use-Trt) -and -not (Test-Path (Join-Path $VsDir 'trt-ok.txt'))) { Check-Trt }
 $idleNote = ''
 trap { Log "The upscaler stopped because of an error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"; break }
 if ($Slot -gt 1) { Start-Sleep 20 }                       # let slot 1 take the first episode

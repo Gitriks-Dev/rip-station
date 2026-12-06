@@ -8,5 +8,6 @@
   "quality": 18,
   "gpu": 0,
   "atOnce": 2,
-  "ivtc": true
+  "ivtc": true,
+  "engine": "tensorrt"
 }

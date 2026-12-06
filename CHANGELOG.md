@@ -11,6 +11,14 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.8.0] - 2026-12-06
+
+### Added
+- **The Pokémon Upscaler can use TensorRT, NVIDIA's own engine for its graphics cards.** It runs the same Real-ESRGAN anime model, compiled for the RTX 5080, instead of Video2X's general-purpose engine. That should make upscaling several times faster, with the same look. The first time, the upscaler spends a few minutes preparing the graphics card and checks itself on a made-up 30-second clip; the log says how fast it is. If TensorRT ever fails, that episode is done with Video2X instead, so nothing gets stuck. It's the new `engine` setting in the upscaler's `config.json` (`tensorrt` or `video2x`). Pokémon Upscaler 1.3.0.
+
+### Changed
+- Upscaled episodes are now labelled with BT.709 colors, the standard for HD video, so every player shows the colors the same way.
+
 ## [24.7.0] - 2026-12-06
 
 ### Added
