@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.6.0] - 2026-12-06
+
+### Added
+- **TV DVDs that keep all their episodes in one long video now work.** Some season sets (like the Pokémon DVDs) don't have a separate title for each episode: the whole disc plays as one long video, and the episodes are only chapter marks inside it. Rip Station used to stop with "Couldn't tell what to rip". Now it rips that one video and cuts it into episodes at the chapter marks, without re-encoding, so they're filed as normal episodes (and Pokémon episodes still go to the Upscaler). The Activity log shows how many episodes it found and how long each one is. If the chapters don't split into episodes of about the same length, the video is kept and nothing is guessed.
+
 ## [24.5.0] - 2026-12-05
 
 ### Changed

@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.5.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.6.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -666,6 +666,112 @@ def made_of(long_title, episodes):
     return True
 
 
+# Some TV DVDs (the Pokémon season sets) have no title per episode: the whole disc is one long title and the
+# episodes are only chapters of it. Those are ripped as one file and cut into episodes at the chapter marks.
+EP_SPLIT_MIN, EP_SPLIT_MAX, EP_SPLIT_TYPICAL = 18 * 60, 32 * 60, 22 * 60
+
+
+def one_long_title(disc):
+    """The long title of a TV season disc whose episodes are only chapters of it, or None."""
+    if get_season(disc.get('name')) is None:
+        return None
+    longs = [x for x in disc['titles'] if x['dur'] >= 2 * EP_SPLIT_MIN and x['chapters'] >= 4]
+    return sorted(longs, key=lambda x: (-x['dur'], x['id']))[0] if longs else None
+
+
+def episode_groups(starts, total):
+    """Cuts a video into episodes of about the same length at its chapter marks. `starts` are the chapters' start
+    times in seconds, `total` the length. Returns the 0-based chapter each episode starts at, or None when no even
+    split into episodes of 18-32 minutes fits."""
+    m = len(starts)
+    if m < 2 or total <= 0:
+        return None
+    bounds = [float(x) for x in starts] + [float(total)]
+    best = None
+    inf = float('inf')
+    for n in range(max(2, int(total // EP_SPLIT_MAX)), int(total // EP_SPLIT_MIN) + 1):
+        if n > m:
+            break
+        target = total / n
+        cost = [[inf] * (m + 1) for _ in range(n + 1)]
+        back = [[0] * (m + 1) for _ in range(n + 1)]
+        cost[0][0] = 0.0
+        for k in range(1, n + 1):
+            for j in range(k, m + 1):
+                for i in range(k - 1, j):
+                    if cost[k - 1][i] == inf:
+                        continue
+                    c = cost[k - 1][i] + (bounds[j] - bounds[i] - target) ** 2
+                    if c < cost[k][j]:
+                        cost[k][j], back[k][j] = c, i
+        if cost[n][m] == inf:
+            continue
+        cuts, j = [], m
+        for k in range(n, 0, -1):
+            j = back[k][j]
+            cuts.append(j)
+        cuts.reverse()
+        edges = cuts + [m]
+        durs = [bounds[edges[x + 1]] - bounds[edges[x]] for x in range(n)]
+        if min(durs) < EP_SPLIT_MIN or max(durs) > EP_SPLIT_MAX:
+            continue
+        worst = max(abs(x - target) for x in durs) / target
+        if worst > 0.12:
+            continue
+        score = (round(worst, 2), abs(target - EP_SPLIT_TYPICAL))
+        if best is None or score < best[0]:
+            best = (score, cuts)
+    return best[1] if best else None
+
+
+def chapter_starts(path, timeout=120):
+    """([chapter start times in seconds], length in seconds) of a ripped file, from ffprobe."""
+    exe = shutil.which('ffprobe')
+    if not exe:
+        return [], 0.0
+    out = subprocess.run([exe, '-v', 'error', '-show_chapters', '-show_entries', 'format=duration', '-of', 'json', path],
+                         capture_output=True, text=True, timeout=timeout).stdout
+    j = json.loads(out or '{}')
+    starts = [float(c['start_time']) for c in j.get('chapters') or []]
+    return starts, float((j.get('format') or {}).get('duration') or 0)
+
+
+def split_episodes(stage, f, label):
+    """Cuts one ripped title that holds a whole disc of episodes into one file per episode, at the chapter marks
+    (mkvmerge, no re-encode). Returns the episode files in order as [{'name', 'dur', 'id'}]."""
+    src = os.path.join(stage, f['name'])
+    starts, total = chapter_starts(src)
+    groups = episode_groups(starts, total or f['dur'])
+    if not groups:
+        raise RuntimeError("This disc holds its episodes as one long video, and its %d chapter marks don't split into "
+                           "episodes of the same length. The video is kept in the work folder." % len(starts))
+    if not shutil.which('mkvmerge'):
+        raise RuntimeError('mkvmerge is missing, so the episodes on this disc could not be cut apart.')
+    base = os.path.join(stage, '%s_ep.mkv' % label)
+    cmd = ['mkvmerge', '-o', base]
+    if len(groups) > 1:
+        cmd += ['--split', 'chapters:' + ','.join(str(g + 1) for g in groups[1:])]
+    cmd.append(src)
+    S['message'] = 'Cutting the episodes apart'
+    rc, out = run_proc(cmd, 3600)
+    parts = sorted(x for x in os.listdir(stage) if re.match(re.escape('%s_ep' % label) + r'-\d{3}\.mkv$', x))
+    if rc not in (0, 1) or len(parts) != len(groups):
+        for x in parts:
+            try: os.remove(os.path.join(stage, x))
+            except Exception: pass
+        raise RuntimeError("Couldn't cut this disc's episodes apart (mkvmerge exit %s): %s" % (rc, (out or '').strip()[-300:]))
+    bounds = [starts[g] for g in groups] + [total or f['dur']]
+    made = [{'name': x, 'dur': round(bounds[n + 1] - bounds[n], 1), 'id': f['id'] * 100 + n + 1} for n, x in enumerate(parts)]
+    size_in = os.path.getsize(src)
+    size_out = sum(os.path.getsize(os.path.join(stage, x['name'])) for x in made)
+    if size_out < 0.95 * size_in:
+        raise RuntimeError('Cutting the episodes apart lost data (%.1f of %.1f GB) - the whole video is kept.' % (size_out / 2**30, size_in / 2**30))
+    os.remove(src)
+    add_event('ok', "This disc keeps its episodes in one long video: cut it into %d episodes at its chapter marks (%s)"
+              % (len(made), ', '.join('%d min' % round(x['dur'] / 60) for x in made)))
+    return made
+
+
 def choose_titles(disc):
     t = disc['titles']
     ep_like = [x for x in t if 900 <= x['dur'] <= 4200]
@@ -747,6 +853,9 @@ def choose_titles(disc):
                 and made_of(x, [k[0] for k in kept])]
     if get_season(disc.get('name')) is not None or (len(kept) >= 3 and len(long_ones) == len(play_all)):
         if not kept:
+            whole = one_long_title(disc)
+            if whole:                       # no title per episode: rip the one long title and cut it up afterwards
+                return {'type': 'TV show', 'titles': [whole], 'coverage': None, 'split': True}
             return None
         cov = None
         if play_all_t and play_all_t['dur'] > 0:
@@ -1965,8 +2074,9 @@ def rip_disc(disc_id, home=False):
     if kind == 'TV show':
         try:
             season = int(info['season'] or 1)
+            parts = [max(1, round(durs[0] / EP_SPLIT_TYPICAL))] if plan.get('split') else episode_parts(durs)
             EP['ctx'] = {'show': info['name'], 'season': season, 'disc': info['disc'], 'rows': rows,
-                         'parts': episode_parts(durs), 'names': get_episode_names(info['name'])}
+                         'parts': parts, 'names': get_episode_names(info['name'])}
             EP['last'] = time.time()
             set_episodes()
         except Exception:
@@ -2151,6 +2261,9 @@ def rip_disc(disc_id, home=False):
         made.append({'name': want, 'dur': t['dur'], 'id': tid})
         done_bytes += expect
     R.verbose = False
+    if plan.get('split') and made:
+        made = split_episodes(stage, made[0], label)
+        rows[0]['note'] = 'cut into %d episodes' % len(made)
     d.update(pct=100, eta=0)
     job = {'label': label, 'name': disc['name'], 'kind': kind, 'poster': d['poster'], 'files': made, 'ripped': now_str()}
     if home:
