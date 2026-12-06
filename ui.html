@@ -1089,6 +1089,7 @@ async function pollUp(){
   upBusy=false;
 }
 const upWord={waiting:'Waiting',working:'Upscaling',filing:'Filing',linking:'Filing',done:'Done',failed:'Failed'};
+function upCurs(us){ return us.currents||(us.current?[us.current]:[]) }
 function upLine(c){ return (c.step||'Starting')+', '+Math.round(c.pct||0)+'%'+(c.fps?', '+c.fps+' fps':'')+(c.eta>=0?', '+left(c.eta).toLowerCase():'') }
 function hwTile(name,id){ return '<div class="hw"><small>'+name+'</small><b id="'+id+'">--</b></div>' }
 function hwSet(id,v,unit,warm,hot){ const e=$(id); if(!e) return; const t=v==null?'--':Math.round(v)+unit; if(e.textContent!==t) e.textContent=t; e.className=v!=null&&hot&&v>=hot?'hot':v!=null&&warm&&v>=warm?'warm':'' }
@@ -1097,8 +1098,8 @@ function upsHTML(){
   let h='<div class="dup up">';
   (S.upscale&&S.upscale.pair||[]).forEach(p=>{ h+='<div class="notice pair">'+ic('devices')+'<div class="tx"><b>'+esc(p.name)+' asks to do the upscaling.</b><small>Let it in only if that is your PC (code '+esc(p.code)+', also written in the upscaler\'s log on the PC).</small></div><div class="acts">'+btn({cmd:'up-allow',arg:p.code,label:'Let it in',cls:'sm go'})+btn({cmd:'up-deny',arg:p.code,label:'No',cls:'sm quiet'})+'</div></div>' });
   h+='<section>';
-  const cur=us.current;
-  if(cur) h+='<div class="now"><b><i class="pball" aria-hidden="true"></i>'+esc(cur.label)+'</b><span id="upNow"></span><div class="bar"><i id="upBar"></i></div><div class="hwgrid">'+
+  const curs=upCurs(us), cur=curs[0];
+  if(cur) h+='<div class="now">'+curs.map((c,i)=>'<b><i class="pball" aria-hidden="true"></i>'+esc(c.label)+'</b><span id="upNow'+i+'"></span><div class="bar"><i id="upBar'+i+'"></i></div>').join('')+'<div class="hwgrid">'+
     hwTile('CPU','hwCpu')+((cur.hw||{}).cpuTemp!=null?hwTile('CPU temp','hwCpuT'):'')+hwTile('GPU','hwGpu')+hwTile('GPU temp','hwGpuT')+hwTile('GPU power','hwW')+hwTile('Video memory','hwMem')+'</div></div>';
   else if(us.paused) h+='<p><b>Paused.</b> The PC isn\'t upscaling. Episodes wait until you resume.</p>';
   else if(us.waiting) h+='<p>'+(us.pc&&us.pc.ago<120?'Starting the next episode on '+esc(us.pc.name)+'.':'<b>'+plural(us.waiting,'episode')+' waiting for the PC.</b> Turn on the gaming PC. The Pokémon Upscaler starts when you sign in.')+'</p>';
@@ -1127,8 +1128,8 @@ function renderUps(){
   const us=S.upscale||{};
   tx('upsN',us.total?plural(us.total,'episode'):'');
   html($('upsBody'),upsHTML());
-  const c=us.current; if(!c) return;
-  tx('upNow',(c.worker?c.worker+': ':'')+upLine(c)); wd('upBar',c.pct);
+  const curs=upCurs(us), c=curs[0]; if(!c) return;
+  curs.forEach((x,i)=>{ tx('upNow'+i,(x.worker?x.worker+': ':'')+upLine(x)); wd('upBar'+i,x.pct) });
   const w=c.hw||{};
   hwSet('hwCpu',w.cpu,'%'); hwSet('hwCpuT',w.cpuTemp,'°C',80,90); hwSet('hwGpu',w.gpu,'%'); hwSet('hwGpuT',w.gpuTemp,'°C',78,85); hwSet('hwW',w.gpuPower,' W');
   const m=$('hwMem'); if(m){ const t=w.vram!=null?(w.vram/1024).toFixed(1)+(w.vramTotal?' / '+Math.round(w.vramTotal/1024):'')+' GB':'--'; if(m.textContent!==t) m.textContent=t }

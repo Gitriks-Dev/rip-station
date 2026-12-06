@@ -5,16 +5,21 @@
 # Settings are in config.json next to this file. Started at sign-in by the scheduled task "Pokemon Upscaler"
 # (Install.cmd) with no window (conhost --headless), so it can't be closed by accident. Maintained in the Rip Station repo (Gitriks-Dev/rip-station, folder pc-upscaler).
 # 'Self test.cmd' runs it with -SelfTest: a made-up 30-second DVD clip goes through the same steps, nothing is sent.
-param([switch]$SelfTest)
+# With "atOnce": 2 in config.json it works on two episodes at the same time: this copy (slot 1) starts a second copy
+# with -Slot 2. Each copy asks Rip Station for its own episode.
+param([switch]$SelfTest, [int]$Slot = 1)
 $ErrorActionPreference = 'Stop'
-$Version = '1.1.1'
+$Version = '1.2.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-try { $Host.UI.RawUI.WindowTitle = 'Pokémon Upscaler' } catch {}
+$Me = $MyInvocation.MyCommand.Path
+try { $Host.UI.RawUI.WindowTitle = 'Pokémon Upscaler' + $(if ($Slot -gt 1) { " ($Slot)" } else { '' }) } catch {}
 
-# ---------- one copy only ----------
+# ---------- one copy per slot ----------
+function SlotMutexName($n) { if ($n -le 1) { 'Global\PokemonUpscaler' } else { "Global\PokemonUpscaler-$n" } }
 $created = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Global\PokemonUpscaler', [ref]$created)
+$mutex = New-Object System.Threading.Mutex($true, (SlotMutexName $Slot), [ref]$created)
 if (-not $created -and -not $SelfTest) { Write-Host 'The Pokémon Upscaler is already running.'; Start-Sleep 5; exit }
+function SlotRunning($n) { $m = $null; if ([System.Threading.Mutex]::TryOpenExisting((SlotMutexName $n), [ref]$m)) { $m.Dispose(); return $true }; return $false }
 
 # ---------- settings ----------
 $cfgFile = Join-Path $Here 'config.json'
@@ -28,6 +33,8 @@ $Deint    = Opt 'deinterlace' 'bwdif=mode=send_frame:parity=auto:deint=interlace
 $Encoder  = Opt 'encoder' 'hevc_nvenc'
 $Quality  = [int](Opt 'quality' 18)
 $Gpu      = [int](Opt 'gpu' 0)                                   # which graphics card nvidia-smi reports on
+$AtOnce   = [Math]::Max(1, [Math]::Min(4, [int](Opt 'atOnce' 2)))  # episodes upscaled at the same time
+$Ivtc     = [bool](Opt 'ivtc' $true)                             # undo the DVD's 3:2 pulldown (back to 23.976 fps)
 $PcName   = Opt 'name' $env:COMPUTERNAME
 $Ffmpeg   = Join-Path $Here 'tools\ffmpeg\bin\ffmpeg.exe'
 $Ffprobe  = Join-Path $Here 'tools\ffmpeg\bin\ffprobe.exe'
@@ -37,9 +44,24 @@ $LogDir   = Join-Path $Here 'logs'
 New-Item -ItemType Directory -Force -Path $Work, $LogDir | Out-Null
 
 function Log($msg) {
-    $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
+    $line = '{0}  {1}{2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $(if ($Slot -gt 1) { "[$Slot] " } else { '' }), $msg
     Write-Host $line
-    Add-Content -Encoding UTF8 -Path (Join-Path $LogDir ('upscaler-{0}.log' -f (Get-Date -Format 'yyyy-MM'))) -Value $line
+    $file = Join-Path $LogDir ('upscaler-{0}.log' -f (Get-Date -Format 'yyyy-MM'))
+    for ($i = 0; $i -lt 5; $i++) {                       # the other slot may be writing to the same log
+        try { Add-Content -Encoding UTF8 -Path $file -Value $line; return } catch { Start-Sleep -Milliseconds 200 }
+    }
+}
+
+function Start-OtherSlots {
+    # Slot 1 starts the other copies (no window, like the sign-in shortcut) when they aren't running
+    if ($Slot -ne 1 -or $SelfTest) { return }
+    for ($n = 2; $n -le $AtOnce; $n++) {
+        if (SlotRunning $n) { continue }
+        $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $arg = '--headless "' + $ps + '" -NoProfile -ExecutionPolicy Bypass -File "' + $Me + '" -Slot ' + $n
+        try { Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -ArgumentList $arg -WorkingDirectory $Here; Log "Started a second copy to upscale another episode at the same time (slot $n)" }
+        catch { Log "Couldn't start slot ${n}: $($_.Exception.Message)" }
+    }
 }
 
 # ---------- keep the PC awake while it works ----------
@@ -169,6 +191,12 @@ function Run-Tool($exe, [string[]]$argList, $logName, $onTick) {
 
 function TailText($file) { try { $fs = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite'); try { $n = [Math]::Min($fs.Length, 8192); [void]$fs.Seek(-$n, 'End'); $b = New-Object byte[] $n; [void]$fs.Read($b, 0, $n); return [Text.Encoding]::UTF8.GetString($b) } finally { $fs.Close() } } catch { return '' } }
 
+function Rate($s) {
+    # '30000/1001' -> 29.97
+    if ("$s" -match '^(\d+)/(\d+)$' -and [int]$Matches[2] -gt 0) { return [int]$Matches[1] / [double][int]$Matches[2] }
+    return 0.0
+}
+
 function Probe($file) {
     $j = & $Ffprobe -v error -show_streams -show_format -of json $file | Out-String | ConvertFrom-Json
     return $j
@@ -233,9 +261,15 @@ function Process-Episode($dvd, $pre, $up, $fin) {
     $preW = [int]($outW / 2); $preH = [int]($outH / 2)        # Real-ESRGAN doubles it
     Log ("  {0}x{1}, {2}, field order {3}, {4} -> {5}x{6}" -f $w, $h, $v.display_aspect_ratio, $v.field_order, (New-TimeSpan -Seconds $dur).ToString('hh\:mm\:ss'), $outW, $outH)
 
-    # 3. deinterlace and square the pixels (3-10%), lossless in between
+    # 3. deinterlace and square the pixels (3-10%), lossless in between. Pokémon DVDs are 24 fps animation stored as
+    # 30 fps TV video (3:2 pulldown): matching the fields back together and dropping the 1-in-5 repeated frame gives the
+    # original 23.976 fps. Pans play smoothly and there are 20% fewer frames to upscale.
     $prog = Join-Path $script:Dir 'prepare.progress.txt'
-    $vf = (@($Deint, "scale=${preW}:${preH}:flags=lanczos", 'setsar=1') | Where-Object { $_ }) -join ','
+    $fr = Rate $v.avg_frame_rate; if ($fr -le 0) { $fr = Rate $v.r_frame_rate }
+    $film = $Ivtc -and $Deint -and $v.field_order -and $v.field_order -ne 'progressive' -and $fr -gt 29.9 -and $fr -lt 30.0
+    $first = if ($film) { "fieldmatch=order=auto:combmatch=full,$Deint,decimate" } else { $Deint }
+    Log ('  frame rate: {0}' -f $(if ($film) { '23.976 fps (3:2 pulldown removed)' } else { 'kept as it is ({0:N3} fps)' -f $fr }))
+    $vf = (@($first, "scale=${preW}:${preH}:flags=lanczos", 'setsar=1') | Where-Object { $_ }) -join ','
     Run-Tool $Ffmpeg @('-hide_banner', '-y', '-i', $dvd, '-map', '0:v:0', '-vf', $vf, '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'yuv420p', '-an', '-sn', '-dn',
         '-progress', $prog, '-nostats', $pre) 'prepare' {
         param($o, $e)
@@ -314,7 +348,7 @@ if ($SelfTest) {
 }
 
 # ---------- main loop ----------
-Log "Pokémon Upscaler $Version started. Rip Station: $RS, TV Shows: $TvRoot, model: $Model, encoder: $Encoder"
+Log "Pokémon Upscaler $Version started. Rip Station: $RS, TV Shows: $TvRoot, model: $Model, encoder: $Encoder, episodes at once: $AtOnce, 24 fps: $Ivtc"
 foreach ($t in @($Ffmpeg, $Ffprobe, $V2x)) { if (-not (Test-Path $t)) { Log "Missing $t - the tools aren't installed."; Start-Sleep 30; exit 1 } }
 if (-not (Test-Path $TvRoot)) {
     # the mapped drive may not be connected yet at sign-in: use its network path instead
@@ -324,11 +358,24 @@ if (-not (Test-Path $TvRoot)) {
 }
 $idleNote = ''
 trap { Log "The upscaler stopped because of an error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"; break }
+if ($Slot -gt 1) { Start-Sleep 20 }                       # let slot 1 take the first episode
 while ($true) {
     try {
+        if ($Slot -gt 1) {
+            # the extra copies stop when slot 1 is gone (Uninstall) or "atOnce" was lowered
+            if (-not (SlotRunning 1)) { Log 'Slot 1 is not running. This copy stops.'; exit }
+            if ($Slot -gt $AtOnce) { Log "atOnce is $AtOnce in config.json. This copy stops."; exit }
+            if (-not $Key) { $Key = if (Test-Path $KeyFile) { (Get-Content -Raw $KeyFile).Trim() } else { '' } }
+            if (-not $Key) { Start-Sleep 30; continue }  # slot 1 does the asking to be let in
+        }
         if (-not $Key) { Pair; continue }
-        $r = Call '/api/upscale/next' @{ name = $PcName }
-        if ($r.notLetIn) { $Key = ''; Remove-Item -Force -ErrorAction SilentlyContinue $KeyFile; continue }
+        Start-OtherSlots
+        $r = Call '/api/upscale/next' @{ name = $PcName; slot = $Slot }
+        if ($r.notLetIn) {
+            $Key = ''
+            if ($Slot -eq 1) { Remove-Item -Force -ErrorAction SilentlyContinue $KeyFile } else { Start-Sleep 30 }   # only slot 1 asks again
+            continue
+        }
         if (-not $r.item) {
             Awake $false
             $note = if ($r.paused) { 'Paused in Rip Station.' } else { 'Nothing to upscale. Checking again every minute.' }

@@ -11,6 +11,17 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.7.0] - 2026-12-06
+
+### Added
+- **The Pokémon Upscaler can work on two episodes at the same time.** The graphics card was only about half busy with one, so the queue now gets through about 1.5 times as fast. The Upscaler page shows a progress bar for each episode being upscaled. It's the new `atOnce` setting in the upscaler's `config.json` (1 to 4, default 2). Pokémon Upscaler 1.2.0.
+
+### Changed
+- **Upscaled Pokémon episodes play at the original 24 frames per second.** The DVDs store the 24 fps animation as 30 fps TV video by repeating every fourth frame, which makes camera pans look slightly jerky. The upscaler now removes the repeats first, so pans are smooth and there are 20% fewer frames to upscale (faster again). Episodes upscaled before this keep 30 fps until you press "Upscale again". It's the `ivtc` setting (on by default).
+
+### Fixed
+- The PC's load and temperatures on the Upscaler page no longer blank out for a moment when a report arrives without them.
+
 ## [24.6.1] - 2026-12-06
 
 ### Fixed

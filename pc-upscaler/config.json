@@ -6,5 +6,7 @@
   "deinterlace": "bwdif=mode=send_frame:parity=auto:deint=interlaced",
   "encoder": "hevc_nvenc",
   "quality": 18,
-  "gpu": 0
+  "gpu": 0,
+  "atOnce": 2,
+  "ivtc": true
 }

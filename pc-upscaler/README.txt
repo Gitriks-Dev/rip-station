@@ -7,8 +7,9 @@ What it does
   back. Rip Station files it next to the DVD episode as "... - 1080p Upscale.mkv" and Jellyfin plays it by
   default. The DVD episode ("... - 480p DVD.mkv") is never changed.
 
-  Steps for each episode: deinterlace and square the pixels (ffmpeg), Real-ESRGAN 2x on the graphics card
-  (Video2X), then the DVD's sound, subtitles and chapters are copied back in as they are.
+  Steps for each episode: undo the DVD's 3:2 pulldown (back to the original 23.976 fps), deinterlace and square
+  the pixels (ffmpeg), Real-ESRGAN 2x on the graphics card (Video2X), then the DVD's sound, subtitles and chapters
+  are copied back in as they are. It works on two episodes at the same time (see atOnce below).
 
 Files
   Install.cmd          Starts it now and every time you sign in (a shortcut in your Startup folder).
@@ -31,5 +32,9 @@ Settings in config.json
   deinterlace  the ffmpeg filter used before upscaling (empty = none)
   encoder      hevc_nvenc (graphics card, default) or libx265 (processor, slower)
   quality      18 = very high (lower = bigger files)
+  atOnce       episodes upscaled at the same time, 1 to 4 (default 2). The graphics card isn't fully busy with
+               one, so two get through the queue about 1.5 times as fast. More than 2 rarely helps.
+  ivtc         true (default): turn the DVD's 30 fps TV video back into the 24 fps animation it was made from.
+               Camera pans play smoothly and there are 20% fewer frames to upscale. false keeps 29.97 fps.
 
 Maintained in the Rip Station repo (Gitriks-Dev/rip-station, folder pc-upscaler).

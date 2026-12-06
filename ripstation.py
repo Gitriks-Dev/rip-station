@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.6.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.7.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5441,6 +5441,7 @@ UP_TAG = ' - 1080p Upscale'
 UP_LEASE = int(os.environ.get('RS_UP_LEASE', '900'))        # no word from the PC this long = start that episode over
 UP_LINK_TRIES = int(os.environ.get('RS_UP_LINK_TRIES', '40'))
 UP_LINK_WAIT = float(os.environ.get('RS_UP_LINK_WAIT', '45'))
+UP_SLOTS = 4                                                # most episodes one PC may work on at the same time
 UP_LOCK = threading.RLock()
 UP = {'data': None}
 UP_PAIR = {}                                                # code -> {'name', 'until', 'token', 'denied'}
@@ -5563,14 +5564,16 @@ def up_public():
     with UP_LOCK:
         d = up_data()
         counts = collections.Counter(it['status'] for it in d['items'])
-        cur = next((it for it in d['items'] if it['status'] == 'working'), None)
+        working = sorted((it for it in d['items'] if it['status'] == 'working'), key=lambda it: (it.get('slot', 1), it.get('started', '')))
         pcs = sorted(d['pcs'].values(), key=lambda p: -p.get('seen', 0))
         pc = pcs[0] if pcs else None
+        hw = (pc or {}).get('hw') if pc and time.time() - pc.get('hwAt', 0) < 60 else None
+        cur = [dict({k: it.get(k) for k in ('id', 'label', 'pct', 'step', 'fps', 'eta', 'worker')}, slot=it.get('slot', 1), hw=hw)
+               for it in working]
         pend = [{'code': c, 'name': p['name']} for c, p in UP_PAIR.items() if not p.get('token') and not p.get('denied') and time.time() < p['until']]
         return {'paused': d['paused'], 'total': len(d['items']), 'waiting': counts['waiting'], 'working': counts['working'],
                 'filing': counts['filing'] + counts['linking'], 'done': counts['done'], 'failed': counts['failed'],
-                'current': dict({k: cur.get(k) for k in ('id', 'label', 'pct', 'step', 'fps', 'eta', 'worker')},
-                                hw=(pc or {}).get('hw') if pc and time.time() - pc.get('hwAt', 0) < 60 else None) if cur else None,
+                'current': cur[0] if cur else None, 'currents': cur,
                 'pc': {'name': pc['name'], 'ago': round(time.time() - pc.get('seen', 0))} if pc else None, 'pair': pend}
 
 
@@ -5771,11 +5774,15 @@ def up_worker(path, token, j):
             up_reap()
             if d['paused']:
                 return 200, {'item': None, 'paused': True}
-            it = next((x for x in d['items'] if x['status'] == 'working' and x.get('pc') == token), None) or \
+            try:                                            # the PC can work on a few episodes at once, one per slot
+                slot = max(1, min(UP_SLOTS, int(j.get('slot') or 1)))
+            except (TypeError, ValueError):
+                slot = 1
+            it = next((x for x in d['items'] if x['status'] == 'working' and x.get('pc') == token and x.get('slot', 1) == slot), None) or \
                 next((x for x in d['items'] if x['status'] == 'waiting'), None)
             if not it:
                 return 200, {'item': None, 'paused': False}
-            it.update(status='working', pc=token, worker=pc['name'], started=now_str(), heard=time.time(), pct=0, step='Starting',
+            it.update(status='working', pc=token, slot=slot, worker=pc['name'], started=now_str(), heard=time.time(), pct=0, step='Starting',
                       fps=0, eta=-1, note='', error='', tries=it.get('tries', 0) + 1)
             up_save()
             add_event('info', '%s: upscaling started on %s' % (it['label'], pc['name']), 'app')
@@ -5788,9 +5795,11 @@ def up_worker(path, token, j):
             it.update(heard=time.time(), pct=round(float(j.get('pct') or 0), 1), step=str(j.get('step') or '')[:120],
                       fps=round(float(j.get('fps') or 0), 1), eta=int(j.get('eta') if j.get('eta') is not None else -1))
             hw = j.get('pc') if isinstance(j.get('pc'), dict) else {}
-            pc['hw'] = {k: round(float(hw[k]), 1) for k in ('cpu', 'cpuTemp', 'gpu', 'gpuTemp', 'gpuPower', 'vram', 'vramTotal')
-                        if isinstance(hw.get(k), (int, float)) and hw[k] >= 0}
-            pc['hwAt'] = time.time()
+            hw = {k: round(float(hw[k]), 1) for k in ('cpu', 'cpuTemp', 'gpu', 'gpuTemp', 'gpuPower', 'vram', 'vramTotal')
+                  if isinstance(hw.get(k), (int, float)) and not isinstance(hw[k], bool) and hw[k] >= 0}
+            if hw or 'pc' in j:                             # with two slots, a report without readings keeps the last ones
+                pc['hw'] = hw
+                pc['hwAt'] = time.time()
             return 200, {'go': True}
         if path == '/api/upscale/done':
             if not mine:
