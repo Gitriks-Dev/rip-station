@@ -126,7 +126,7 @@ rs.up_worker('/api/upscale/progress', tok, {'id': it['id'], 'pct': 13, 'pc': {'c
 check('PC load and temps shown', rs.up_public()['current']['hw'], {'cpu': 31.5, 'gpu': 98.0, 'gpuTemp': 71.0})
 rs.handle_cmd('up-pause', '')
 check('pause stops the PC', rs.up_worker('/api/upscale/progress', tok, {'id': it['id'], 'pct': 13})[1], {'go': False})
-check('nothing while paused', rs.up_worker('/api/upscale/next', tok, {})[1], {'item': None, 'paused': True})
+check('nothing while paused', rs.up_worker('/api/upscale/next', tok, {})[1], {'item': None, 'paused': True, 'atOnce': 2})
 rs.handle_cmd('up-resume', '')
 code, r = rs.up_worker('/api/upscale/next', tok, {})
 check('same episode starts over', r['item']['id'], it['id'])
