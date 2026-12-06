@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.8.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.9.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -341,6 +341,10 @@ def parse_label(label):
     if m:
         disc = int(m.group(1))
     name = re.split(r'(?i)\b(?:season|series|book|volume|vol|dis[ck])\b|\bS\d{1,2}\s*D\d{1,2}\b', l)[0]
+    if season is None:
+        named = named_season(l)
+        if named:
+            return {'name': clean_name(named[0]), 'season': named[1], 'disc': named[2] if disc is None else disc}
     return {'name': clean_name(name), 'season': season, 'disc': disc}
 
 
@@ -352,6 +356,53 @@ def get_season(label):
     m = re.search(r'(?i)\bS(\d{1,2})\s*D\d{1,2}\b', l)
     if m:
         return int(m.group(1))
+    named = named_season(l)
+    return named[1] if named else None
+
+
+# Some season sets print the season's name on the disc instead of its number ('Pokemon Johto Champions D1').
+# Numbers follow TVmaze and Jellyfin (TMDB). Horizons is a show of its own there, so it isn't listed.
+NAMED_SEASONS = {'pokemon': [
+    (1, 'Indigo League'), (2, 'Adventures on the Orange Islands'), (3, 'The Johto Journeys'), (4, 'Johto League Champions'),
+    (5, 'Master Quest'), (6, 'Advanced'), (7, 'Advanced Challenge'), (8, 'Advanced Battle'), (9, 'Battle Frontier'),
+    (10, 'Diamond and Pearl'), (11, 'DP Battle Dimension'), (12, 'DP Galactic Battles'), (13, 'DP Sinnoh League Victors'),
+    (14, 'Black and White'), (15, 'BW Rival Destinies'), (16, 'BW Adventures in Unova and Beyond'), (17, 'XY'),
+    (18, 'XY Kalos Quest'), (19, 'XYZ'), (20, 'Sun and Moon'), (21, 'Sun and Moon Ultra Adventures'),
+    (22, 'Sun and Moon Ultra Legends'), (23, 'Journeys'), (24, 'Master Journeys'), (25, 'Ultimate Journeys')]}
+_FILLER = {'the', 'and', 'on', 'in', 'of', 'a', 'series', 'tv', 'set', 'collection', 'complete'}
+
+
+def _words(s):
+    return [w for w in (fold(x) for x in re.split(r"[\s&:,.+'-]+", s or '')) if w]
+
+
+def named_season(label):
+    """(show name as written, season, disc) for a label that names its season, like 'Pokemon Johto Champions D1'
+    (season 4, disc 1), or None. Every word after the show's name must be in the season's name; the closest one wins."""
+    l = (label or '').replace('_', ' ')
+    disc = None
+    m = re.search(r'(?i)\b(?:d|dis[ck])\s*(\d{1,2})\s*$', l.strip())
+    if m:
+        disc = int(m.group(1))
+        l = l.strip()[:m.start()]
+    raw = l.split()
+    for show, seasons in NAMED_SEASONS.items():
+        for cut in range(1, len(raw)):
+            if fold(''.join(raw[:cut])) != show:
+                continue
+            want = [w for w in _words(' '.join(raw[cut:])) if w not in _FILLER]
+            if not want:
+                break
+            best = None
+            for num, title in seasons:
+                have = [w for w in _words(title) if w not in _FILLER]
+                if all(w in have for w in want):
+                    extra = len(have) - len(set(want))
+                    if best is None or extra < best[0]:
+                        best = (extra, num)
+            if best:
+                return ' '.join(raw[:cut]), best[1], disc
+            break
     return None
 
 
@@ -736,7 +787,7 @@ def chapter_starts(path, timeout=120):
     return starts, float((j.get('format') or {}).get('duration') or 0)
 
 
-def split_episodes(stage, f, label):
+def split_episodes(stage, f, label, status=None):
     """Cuts one ripped title that holds a whole disc of episodes into one file per episode, at the chapter marks
     (mkvmerge, no re-encode). Returns the episode files in order as [{'name', 'dur', 'id'}]."""
     src = os.path.join(stage, f['name'])
@@ -752,7 +803,7 @@ def split_episodes(stage, f, label):
     if len(groups) > 1:
         cmd += ['--split', 'chapters:' + ','.join(str(g + 1) for g in groups[1:])]
     cmd.append(src)
-    S['message'] = 'Cutting the episodes apart'
+    (S if status is None else status)['message'] = 'Cutting the episodes apart'
     rc, out = run_proc(cmd, 3600)
     parts = sorted(x for x in os.listdir(stage) if re.match(re.escape('%s_ep' % label) + r'-\d{3}\.mkv$', x))
     if rc not in (0, 1) or len(parts) != len(groups):
@@ -4128,6 +4179,56 @@ def filed_name(msg):
 COPY_CMDS = queue.Queue()
 
 
+def movie_to_tv(names):
+    """Files discs that went into Movies by mistake as TV episodes. For season discs whose episodes are one long
+    video and whose name says the season ('Pokemon Johto Champions D1'). Several names ('a|b') are done in order,
+    so disc 1 is filed before disc 2. The video is moved back to a work folder, cut at its chapter marks and filed
+    like a new rip (Pokémon DVD episodes go to the Upscaler too)."""
+    for name in [n.strip() for n in (names or '').split('|') if n.strip()]:
+        try:
+            folder = find_folder(MOVIES, name) or (name if os.path.isdir(os.path.join(MOVIES, name)) else None)
+            if not folder:
+                raise RuntimeError("Can't find '%s' in Movies" % name)
+            label = re.sub(r'\s*\(\d{4}\)$', '', folder).strip()
+            info = parse_label(label)
+            if info['season'] is None:
+                raise RuntimeError("its name doesn't say which season it is")
+            src_dir = os.path.join(MOVIES, folder)
+            vids = sorted(f for f in os.listdir(src_dir) if f.lower().endswith('.mkv') and os.path.isfile(os.path.join(src_dir, f)))
+            if len(vids) != 1:
+                raise RuntimeError('expected one video in the folder, found %d' % len(vids))
+            src = os.path.join(src_dir, vids[0])
+            size = os.path.getsize(src)
+            stage = stage_path('TV show', label)
+            make_dirs(stage, TV)
+            want = '%s_t00.mkv' % label
+            C.update(phase='copying', job={'label': label, 'name': label, 'poster': None, 'kind': 'TV show', 'stage': stage,
+                                           'files': 1, 'totalBytes': size, 'doneBytes': 0, 'baseBytes': 0, 'gb': round(size / 2**30, 1),
+                                           'pct': 0, 'mbps': 0, 'eta': -1, 'current': None, 'destDir': stage, 'done': [],
+                                           'started': now_str()}, error=None)
+            add_event('info', "'%s' is season %d of %s, not a movie: moving it back to be cut into episodes"
+                      % (folder, info['season'], info['name']), 'copy')
+            move_verified(src, os.path.join(stage, want), TV, C['job'])
+            _starts, dur = chapter_starts(os.path.join(stage, want))
+            made = split_episodes(stage, {'name': want, 'dur': dur, 'id': 0}, label, status=C)
+            try:
+                poster = get_poster(info['name'], 'TV show', label, info['season'])
+            except Exception:
+                poster = None
+            with open(os.path.join(stage, 'job.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'label': label, 'name': label, 'kind': 'TV show', 'poster': poster, 'files': made,
+                           'ripped': now_str(), 'refiled': folder}, fh)
+            try:
+                os.rmdir(src_dir)
+            except Exception:
+                pass
+            SORT_Q.put(stage)                          # filed in order after this, like a newly ripped disc
+        except Exception as e:
+            add_event('error', "Could not file '%s' as TV episodes: %s" % (name, e), 'copy')
+        finally:
+            C.update(phase='idle', job=None)
+
+
 def move_movie_home(name):
     """Moves a disc that was filed as a movie by mistake into Home Stuff/Videos as 'Disc NN - name'."""
     try:
@@ -4381,6 +4482,8 @@ def copy_loop():
             c = COPY_CMDS.get_nowait()
             if isinstance(c, tuple) and c[0] == 'move-home':
                 move_movie_home(c[1])
+            elif isinstance(c, tuple) and c[0] == 'movie-to-tv':
+                movie_to_tv(c[1])
             elif isinstance(c, tuple) and c[0] == 'dv-convert':
                 try:
                     dv_convert(c[1])
@@ -5886,6 +5989,8 @@ def handle_cmd(name, arg):
         return err
     elif name == 'move-home' and arg:
         COPY_CMDS.put(('move-home', arg))
+    elif name == 'movie-to-tv' and arg:
+        COPY_CMDS.put(('movie-to-tv', arg))
     elif name == 'dv-convert' and arg:
         COPY_CMDS.put(('dv-convert', arg))
     elif name == 'cancel-copy':

@@ -9,7 +9,7 @@
 # with -Slot 2. Each copy asks Rip Station for its own episode.
 param([switch]$SelfTest, [int]$Slot = 1)
 $ErrorActionPreference = 'Stop'
-$Version = '1.3.4'
+$Version = '1.3.5'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Me = $MyInvocation.MyCommand.Path
 $MyStamp = (Get-Item -LiteralPath $Me).LastWriteTimeUtc       # a newer script file = restart when idle
@@ -181,7 +181,15 @@ function Report($pct, $step, $fps, $eta, [switch]$Force) {
         Log ('  {0}: {1:N1}%{2}{3}  pc: {4}' -f $step, $pct, $(if ($fps) { ", $fps fps" } else { '' }), $(if ($eta -ge 0) { ", $eta s left" } else { '' }), (($script:Hw.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
         return
     }
-    $r = Call '/api/upscale/progress' @{ id = $script:Item.id; pct = [math]::Round($pct, 1); step = $step; fps = $fps; eta = $eta; pc = $script:Hw }
+    try {
+        $r = Call '/api/upscale/progress' @{ id = $script:Item.id; pct = [math]::Round($pct, 1); step = $step; fps = $fps; eta = $eta; pc = $script:Hw }
+        $script:NetDownSince = $null
+    } catch {
+        # Rip Station busy or a network hiccup: keep working and try again on the next report, for up to 3 minutes
+        if (-not $script:NetDownSince) { $script:NetDownSince = Get-Date; Log "  Couldn't reach Rip Station ($($_.Exception.Message)). Carrying on." }
+        if (((Get-Date) - $script:NetDownSince).TotalMinutes -gt 3) { $script:NetDownSince = $null; throw }
+        return
+    }
     if (-not $r.go) { throw 'STOP: Rip Station said to stop (paused or removed from the queue).' }
 }
 
@@ -433,8 +441,9 @@ function Process-Episode($dvd, $pre, $up, $fin) {
     $script:UsedEngine = 'Video2X'
     if (Use-Trt) {
         try {
-            $rs = (& $Ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 $pre | Select-Object -First 1)
-            $rate = if ("$rs" -match '^(\d+)/(\d+)') { @([int]$Matches[1], [int]$Matches[2]) } else { @(24000, 1001) }
+            # (not "$rs": PowerShell names ignore case, and $RS is Rip Station's address)
+            $preRate = (& $Ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 $pre | Select-Object -First 1)
+            $rate = if ("$preRate" -match '^(\d+)/(\d+)') { @([int]$Matches[1], [int]$Matches[2]) } else { @(24000, 1001) }
             [void](Upscale-Trt $pre $up $outW $outH $frames $rate)
             $script:UsedEngine = 'TensorRT'
         } catch {

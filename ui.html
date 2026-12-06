@@ -1025,7 +1025,8 @@ function renderRail(){
     const hs=(S.history||[]).slice().reverse();
     html(body,hs.length?hs.map(x=>{
       const m=x.kind==='copy'&&/^Added movie: (.+?) \(\d+(\.\d+)? GB/.exec(x.text||'');
-      const mv=m?btn({cmd:'move-home',arg:m[1],label:'Not a movie? Move to Home Stuff',cls:'sm quiet',arm:1,armLabel:'Tap again to move it'}):'';
+      const mv=m?btn({cmd:'move-home',arg:m[1],label:'Not a movie? Move to Home Stuff',cls:'sm quiet',arm:1,armLabel:'Tap again to move it'})+
+        (/\b(d|dis[ck])\s*\d{1,2}$/i.test(m[1])?btn({cmd:'movie-to-tv',arg:m[1],label:'A TV season disc? File it as episodes',cls:'sm quiet',arm:1,armLabel:'Tap again to file it as episodes'}):''):'';
       const lg=x.log?'<a class="link" href="/log/'+encodeURIComponent(x.log)+'" target="_blank" rel="noopener">See the log</a>':'';
       return '<div class="hrow '+esc(x.kind)+'">'+ic(x.kind==='error'?'xCircle':x.kind==='rip'?'disc':'checkCircle')+'<div><b>'+esc(x.label)+'</b><small>'+esc(x.text)+'</small>'+mv+lg+'</div><time>'+esc(when(x.t))+'</time></div>'}).join(''):'<p class="none">Nothing yet. Finished discs show up here.</p>');
     return;

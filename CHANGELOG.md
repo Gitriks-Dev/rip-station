@@ -11,6 +11,15 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.9.0] - 2026-12-06
+
+### Added
+- **Season discs that print the season's name instead of its number are recognized.** "Pokemon Johto Champions D1" is now season 4, disc 1 of Pokémon, and is ripped, cut into episodes and filed like the Battle Frontier discs. This works for every Pokémon season name from Indigo League to Ultimate Journeys (Orange Islands, Johto Journeys, Master Quest, Advanced, Diamond and Pearl, Black & White, XY, Sun & Moon...), with "D1" or "Disc 1" for the disc number.
+- **"A TV season disc? File it as episodes"** in History, for a disc that went into Movies by mistake and whose name ends with a disc number. It moves the video back, cuts it into episodes at its chapter marks and files them in the right season. Pokémon DVD episodes go to the Upscaler too.
+
+### Fixed
+- **Upscaling with TensorRT no longer fails at the start of every episode.** The upscaler on the PC lost Rip Station's address as soon as TensorRT started, so each episode failed and fell back to Video2X. Short network hiccups while it reports progress no longer fail an episode either. Pokémon Upscaler 1.3.5.
+
 ## [24.8.1] - 2026-12-06
 
 ### Fixed
