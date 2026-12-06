@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.6.1] - 2026-12-06
+
+### Fixed
+- **A TV season disc now shows that season's own poster.** Rip Station used to show the show's main poster, so the Pokémon Battle Frontier discs (season 9) showed the much later *Journeys* artwork. It now uses the poster for the season on the disc, and falls back to the show's poster when that season has none.
+
 ## [24.6.0] - 2026-12-06
 
 ### Added

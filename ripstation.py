@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.6.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.6.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1519,7 +1519,24 @@ def jf_remote_poster(name):
     return None
 
 
-def get_poster(name, kind, label):
+def tv_poster_url(name, season=None):
+    """TVmaze picture for a show: that season's own poster when the disc is a season set and TVmaze has one,
+    else the show's poster."""
+    r = http_json('https://api.tvmaze.com/singlesearch/shows?q=' + urllib.parse.quote(name))
+    if season is not None and r.get('id'):
+        try:
+            for x in http_json('https://api.tvmaze.com/shows/%d/seasons' % int(r['id'])) or []:
+                img = x.get('image') or {}
+                if x.get('number') == season and (img.get('original') or img.get('medium')):
+                    add_event('debug', 'Poster: season %d of %s (%s)' % (season, r.get('name') or name, x.get('name') or '?'))
+                    return img.get('original') or img.get('medium')
+        except Exception as e:
+            add_event('debug', 'Season poster lookup failed for %s season %s: %s' % (name, season, e))
+    img = r.get('image') or {}
+    return img.get('original') or img.get('medium')
+
+
+def get_poster(name, kind, label, season=None):
     leaf = safe_name(label) + '.jpg'
     path = os.path.join(POSTERS, leaf)
     if os.path.exists(path):
@@ -1527,12 +1544,9 @@ def get_poster(name, kind, label):
     if not name:
         return None
     url = None
-    q = urllib.parse.quote(name)
     if kind == 'TV show':
         try:
-            r = http_json('https://api.tvmaze.com/singlesearch/shows?q=' + q)
-            img = r.get('image') or {}
-            url = img.get('original') or img.get('medium')
+            url = tv_poster_url(name, season)
         except Exception:
             pass
         if not url:
@@ -2063,7 +2077,7 @@ def rip_disc(disc_id, home=False):
     elif (d.get('pick') or {}).get('poster'):
         d['poster'] = d['pick']['poster']
     else:
-        found = get_poster(info['name'], kind, label)
+        found = get_poster(info['name'], kind, label, info['season'] if kind == 'TV show' else None)
         if not (d.get('pick') or {}).get('poster'):      # you may have picked the film while this was looking
             d['poster'] = found
     if home:
