@@ -8,6 +8,8 @@ __pycache__/
 *.pyc
 # The PC upscaler's own files on the PC (its key, tools, logs and work folder)
 pc-upscaler/key.txt
+# Your own format logos (they are trademarks, see README)
+logos/
 pc-upscaler/tools/
 pc-upscaler/logs/
 pc-upscaler/work/
