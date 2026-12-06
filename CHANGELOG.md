@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.10.0] - 2026-12-06
+
+### Added
+- **"Episodes at once" on the Upscaler page (1, 2 or 3).** Pick how many episodes the PC upscales at the same time. Choose 1 while you play games on the PC, so the graphics card has room. Lowering it stops the extra episode right away (it starts over later), and raising it starts another one on the PC within a minute. Pokémon Upscaler 1.4.0 follows this setting instead of its own config.json.
+
 ## [24.9.0] - 2026-12-06
 
 ### Added

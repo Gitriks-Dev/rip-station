@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.9.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.10.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5601,6 +5601,7 @@ def up_data():
             UP['data'].setdefault('paused', False)
             UP['data'].setdefault('items', [])
             UP['data'].setdefault('pcs', {})
+            UP['data'].setdefault('atOnce', 2)          # episodes the PC upscales at the same time (page setting)
         return UP['data']
 
 
@@ -5674,10 +5675,17 @@ def up_public():
         cur = [dict({k: it.get(k) for k in ('id', 'label', 'pct', 'step', 'fps', 'eta', 'worker')}, slot=it.get('slot', 1), hw=hw)
                for it in working]
         pend = [{'code': c, 'name': p['name']} for c, p in UP_PAIR.items() if not p.get('token') and not p.get('denied') and time.time() < p['until']]
-        return {'paused': d['paused'], 'total': len(d['items']), 'waiting': counts['waiting'], 'working': counts['working'],
+        return {'paused': d['paused'], 'atOnce': up_at_once(), 'total': len(d['items']), 'waiting': counts['waiting'], 'working': counts['working'],
                 'filing': counts['filing'] + counts['linking'], 'done': counts['done'], 'failed': counts['failed'],
                 'current': cur[0] if cur else None, 'currents': cur,
                 'pc': {'name': pc['name'], 'ago': round(time.time() - pc.get('seen', 0))} if pc else None, 'pair': pend}
+
+
+def up_at_once():
+    try:
+        return max(1, min(UP_SLOTS, int(up_data().get('atOnce') or 2)))
+    except (TypeError, ValueError):
+        return 2
 
 
 def up_list():
@@ -5814,6 +5822,16 @@ def up_cmd(name, arg):
         elif name == 'up-resume':
             d['paused'] = False
             add_event('info', 'Pokémon Queue resumed', 'app')
+        elif name == 'up-atonce' and str(arg).isdigit() and 1 <= int(arg) <= 3:
+            n = int(arg)
+            d['atOnce'] = n
+            stopped = 0
+            for it in d['items']:
+                if it['status'] == 'working' and it.get('slot', 1) > n:
+                    it.update(status='waiting', pct=0, step='', note='Stopped so the PC upscales fewer episodes at once. It starts over later.')
+                    stopped += 1
+            add_event('info', 'Pokémon Queue: the PC now upscales %d %s at the same time%s' % (n, 'episode' if n == 1 else 'episodes',
+                      ' (%d stopped for now)' % stopped if stopped else ''), 'app')
         elif name == 'up-retry':
             for it in d['items']:
                 if (arg == 'failed' and it['status'] == 'failed') or it['id'] == arg:
@@ -5852,7 +5870,7 @@ def up_worker(path, token, j):
         if path == '/api/upscale/hello':
             if pc:
                 pc.update(seen=time.time(), name=name)
-                return 200, {'ok': True, 'paused': d['paused']}
+                return 200, {'ok': True, 'paused': d['paused'], 'atOnce': up_at_once()}
             code = str(j.get('code') or '')
             p = UP_PAIR.get(code)
             if p and time.time() < p['until']:
@@ -5876,20 +5894,22 @@ def up_worker(path, token, j):
         if path == '/api/upscale/next':
             up_reap()
             if d['paused']:
-                return 200, {'item': None, 'paused': True}
+                return 200, {'item': None, 'paused': True, 'atOnce': up_at_once()}
             try:                                            # the PC can work on a few episodes at once, one per slot
                 slot = max(1, min(UP_SLOTS, int(j.get('slot') or 1)))
             except (TypeError, ValueError):
                 slot = 1
+            if slot > up_at_once():                         # "Episodes at once" on the page is lower than this slot
+                return 200, {'item': None, 'paused': False, 'atOnce': up_at_once(), 'slotOff': True}
             it = next((x for x in d['items'] if x['status'] == 'working' and x.get('pc') == token and x.get('slot', 1) == slot), None) or \
                 next((x for x in d['items'] if x['status'] == 'waiting'), None)
             if not it:
-                return 200, {'item': None, 'paused': False}
+                return 200, {'item': None, 'paused': False, 'atOnce': up_at_once()}
             it.update(status='working', pc=token, slot=slot, worker=pc['name'], started=now_str(), heard=time.time(), pct=0, step='Starting',
                       fps=0, eta=-1, note='', error='', tries=it.get('tries', 0) + 1)
             up_save()
             add_event('info', '%s: upscaling started on %s' % (it['label'], pc['name']), 'app')
-            return 200, {'item': {'id': it['id'], 'rel': it['rel'], 'label': it['label']}}
+            return 200, {'item': {'id': it['id'], 'rel': it['rel'], 'label': it['label']}, 'atOnce': up_at_once()}
         it = up_find(str(j.get('id') or ''))
         mine = bool(it and it['status'] == 'working' and it.get('pc') == token)
         if path == '/api/upscale/progress':

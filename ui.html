@@ -374,6 +374,7 @@ body{zoom:var(--z,1)}
 .btn .cnt{font-size:11.5px;font-weight:700;background:color-mix(in srgb,var(--text) 14%,transparent);color:var(--text);border-radius:9px;padding:1px 6px;font-variant-numeric:tabular-nums}
 .btn .cnt.hey{background:var(--amber);color:var(--amber-ink)}
 .up{max-width:960px}
+.up .grp{margin:14px 0 2px;max-width:360px}.up .grp h4{margin:0 0 7px;font-size:12.5px;font-weight:650;letter-spacing:.02em;color:var(--dim)}.up .grp .hint{color:var(--faint);font-size:12.5px;margin:7px 0 0}
 .up .now{padding:16px 18px;border-radius:18px;background:var(--glass);border:1px solid var(--edge);margin-bottom:6px}
 .up .now b{display:block;font-stretch:112%;font-weight:760;font-size:19px}
 .up .now span{color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
@@ -1106,6 +1107,8 @@ function upsHTML(){
   else if(us.waiting) h+='<p>'+(us.pc&&us.pc.ago<120?'Starting the next episode on '+esc(us.pc.name)+'.':'<b>'+plural(us.waiting,'episode')+' waiting for the PC.</b> Turn on the gaming PC. The Pokémon Upscaler starts when you sign in.')+'</p>';
   else h+='<p>Pokémon DVD episodes come here after they are filed. The gaming PC upscales each one to 1080p, and Jellyfin plays the upscaled version by default. The DVD episode stays as a second version.</p>';
   h+='<div class="acts">'+(us.paused?btn({cmd:'up-resume',label:'Resume',icon:'play',cls:'go sm'}):btn({cmd:'up-pause',label:'Pause',icon:'pause',cls:'sm'}))+'</div>';
+  h+='<div class="grp"><h4>Episodes at once</h4>'+seg('up-atonce',String(us.atOnce||2),[['1','1'],['2','2'],['3','3']])+
+    '<p class="hint">How many episodes the PC upscales at the same time. Pick 1 while you play games on the PC. Lowering it stops the extra episode right away; it starts over later.</p></div>';
   h+='<div class="counts"><span><b>'+(us.waiting||0)+'</b> waiting</span><span><b>'+(us.done||0)+'</b> done</span>'+(us.failed?'<span><b>'+us.failed+'</b> failed</span>':'')+'<span>'+(us.pc?'PC: '+esc(us.pc.name)+(us.pc.ago<120?', connected':', not connected (last seen '+esc(agoTx(us.pc.ago))+')'):'No PC connected yet')+'</span></div>';
   h+='</section>';
   const it=U&&U.items||[];

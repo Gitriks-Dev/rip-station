@@ -57,5 +57,20 @@ b2 = rs.up_worker('/api/upscale/next', tok, {'slot': 2})[1]['item']
 check('after resume: two different episodes', a2['id'] != b2['id'], True)
 check('nothing shown twice', len({c['id'] for c in rs.up_public()['currents']}), 2)
 
+# "Episodes at once" on the page: 1 while playing games stops slot 2 right away and keeps it idle
+check('default is 2 at once', rs.up_public()['atOnce'], 2)
+rs.handle_cmd('up-atonce', '1')
+check('setting saved', rs.up_public()['atOnce'], 1)
+check('slot 2 told to stop now', rs.up_worker('/api/upscale/progress', tok, {'id': b2['id'], 'pct': 50})[1], {'go': False})
+check('its episode waits again', rs.up_find(b2['id'])['status'], 'waiting')
+check('slot 1 keeps going', rs.up_worker('/api/upscale/progress', tok, {'id': a2['id'], 'pct': 50})[1], {'go': True})
+r = rs.up_worker('/api/upscale/next', tok, {'slot': 2})[1]
+check('slot 2 gets nothing and is told why', (r['item'], r.get('slotOff'), r['atOnce']), (None, True, 1))
+check('the PC hears the setting', rs.up_worker('/api/upscale/hello', tok, {'name': 'GAMING-PC'})[1].get('atOnce'), 1)
+rs.handle_cmd('up-atonce', '3')
+check('3 at once: slot 3 gets an episode', bool(rs.up_worker('/api/upscale/next', tok, {'slot': 3})[1]['item']), True)
+rs.handle_cmd('up-atonce', '9')
+check('nonsense is ignored', rs.up_public()['atOnce'], 3)
+
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)

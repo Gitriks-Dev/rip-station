@@ -34,7 +34,8 @@ Settings in config.json
   deinterlace  the ffmpeg filter used before upscaling (empty = none)
   encoder      hevc_nvenc (graphics card, default) or libx265 (processor, slower)
   quality      18 = very high (lower = bigger files)
-  atOnce       episodes upscaled at the same time, 1 to 4 (default 2). The graphics card isn't fully busy with
+  atOnce       episodes upscaled at the same time, 1 to 4 (default 2), until Rip Station says otherwise:
+               "Episodes at once" on its Upscaler page wins (pick 1 while you play games). The graphics card isn't fully busy with
                one, so two get through the queue about 1.5 times as fast. More than 2 rarely helps.
   engine       tensorrt (default): the realesr-animevideov3 model compiled for the graphics card with TensorRT
                (several times faster than Video2X; the first episode spends a few minutes preparing it).

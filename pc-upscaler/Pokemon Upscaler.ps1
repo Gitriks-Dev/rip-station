@@ -9,7 +9,7 @@
 # with -Slot 2. Each copy asks Rip Station for its own episode.
 param([switch]$SelfTest, [int]$Slot = 1)
 $ErrorActionPreference = 'Stop'
-$Version = '1.3.5'
+$Version = '1.4.0'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Me = $MyInvocation.MyCommand.Path
 $MyStamp = (Get-Item -LiteralPath $Me).LastWriteTimeUtc       # a newer script file = restart when idle
@@ -34,7 +34,7 @@ $Deint    = Opt 'deinterlace' 'bwdif=mode=send_frame:parity=auto:deint=interlace
 $Encoder  = Opt 'encoder' 'hevc_nvenc'
 $Quality  = [int](Opt 'quality' 18)
 $Gpu      = [int](Opt 'gpu' 0)                                   # which graphics card nvidia-smi reports on
-$AtOnce   = [Math]::Max(1, [Math]::Min(4, [int](Opt 'atOnce' 2)))  # episodes upscaled at the same time
+$AtOnce   = [Math]::Max(1, [Math]::Min(4, [int](Opt 'atOnce' 2)))  # episodes at once until Rip Station says (its Upscaler page setting wins)
 $Ivtc     = [bool](Opt 'ivtc' $true)                             # undo the DVD's 3:2 pulldown (back to 23.976 fps)
 $Engine   = Opt 'engine' 'tensorrt'                              # tensorrt (VapourSynth + vs-mlrt) or video2x
 $VsDir    = Join-Path $Here 'tools\vs'                           # portable VapourSynth with the TensorRT plugin
@@ -73,7 +73,8 @@ function Restart-IfUpdated {
 function Start-OtherSlots {
     # Slot 1 starts the other copies (no window, like the sign-in shortcut) when they aren't running
     if ($Slot -ne 1 -or $SelfTest) { return }
-    for ($n = 2; $n -le $AtOnce; $n++) {
+    $want = if ($script:ServerAtOnce) { $script:ServerAtOnce } else { $AtOnce }
+    for ($n = 2; $n -le $want; $n++) {
         if (SlotRunning $n) { continue }
         $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
         $arg = '--headless "' + $ps + '" -NoProfile -ExecutionPolicy Bypass -File "' + $Me + '" -Slot ' + $n
@@ -602,7 +603,6 @@ while ($true) {
         if ($Slot -gt 1) {
             # the extra copies stop when slot 1 is gone (Uninstall) or "atOnce" was lowered
             if (-not (SlotRunning 1)) { Log 'Slot 1 is not running. This copy stops.'; exit }
-            if ($Slot -gt $AtOnce) { Log "atOnce is $AtOnce in config.json. This copy stops."; exit }
             if (-not $Key) { $Key = if (Test-Path $KeyFile) { (Get-Content -Raw $KeyFile).Trim() } else { '' } }
             if (-not $Key) { Start-Sleep 30; continue }  # slot 1 does the asking to be let in
         }
@@ -614,9 +614,10 @@ while ($true) {
             if ($Slot -eq 1) { Remove-Item -Force -ErrorAction SilentlyContinue $KeyFile } else { Start-Sleep 30 }   # only slot 1 asks again
             continue
         }
+        if ($r.atOnce) { $script:ServerAtOnce = [Math]::Max(1, [Math]::Min(4, [int]$r.atOnce)) }
         if (-not $r.item) {
             Awake $false
-            $note = if ($r.paused) { 'Paused in Rip Station.' } else { 'Nothing to upscale. Checking again every minute.' }
+            $note = if ($r.paused) { 'Paused in Rip Station.' } elseif ($r.slotOff) { "Rip Station is set to $($r.atOnce) episode(s) at once, so this copy waits." } else { 'Nothing to upscale. Checking again every minute.' }
             if ($note -ne $idleNote) { Log $note; $idleNote = $note }
             # keep telling Rip Station this PC is here
             Start-Sleep 60
