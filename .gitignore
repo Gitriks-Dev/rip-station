@@ -1,0 +1,13 @@
+# Runtime state written by the app on the NAS (history, caches, logs, posters, settings)
+data/
+# Real secrets
+.env
+# Library state from the old Windows Rip Station
+ripped-on-pc.txt
+__pycache__/
+*.pyc
+# The PC upscaler's own files on the PC (its key, tools, logs and work folder)
+pc-upscaler/key.txt
+pc-upscaler/tools/
+pc-upscaler/logs/
+pc-upscaler/work/

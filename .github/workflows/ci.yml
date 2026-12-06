@@ -1,0 +1,48 @@
+name: check and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile
+        run: python -m py_compile ripstation.py
+      - name: Smoke test
+        run: python tests/smoke_test.py
+      - name: Unit tests
+        run: for t in tests/test_*.py; do echo "== $t"; python "$t" || exit 1; done
+      - name: Public copy has nothing personal in it
+        if: hashFiles('scripts/make_public.py') != ''
+        run: python scripts/make_public.py --check
+      - name: Patch notes exist for this version
+        run: |
+          echo "Version $(python scripts/release_notes.py version)"
+          python scripts/release_notes.py notes > /dev/null
+
+  release:
+    # Every new VERSION in ripstation.py that lands on main becomes tag vX.Y.Z + a GitHub release
+    # with that version's CHANGELOG section as the patch notes. Existing versions are skipped.
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create release if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(python3 scripts/release_notes.py version)
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "v$V already released - nothing to do"; exit 0
+          fi
+          python3 scripts/release_notes.py notes "$V" > notes.md
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Rip Station v$V" --notes-file notes.md

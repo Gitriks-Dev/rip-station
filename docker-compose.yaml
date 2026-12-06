@@ -1,0 +1,25 @@
+# Rip Station in Docker (on a UGREEN NAS: Docker -> Project "ripstation").
+# The PIN, ntfy topic and MakeMKV key come from a .env file next to this one (see .env.example),
+# which is never committed. Change the share paths under volumes: to your own folders.
+services:
+  ripstation:
+    image: jlesage/makemkv:latest
+    container_name: ripstation
+    privileged: true            # needs raw access to the USB Blu-ray drive (ioctl / SG_IO)
+    entrypoint:
+      - /bin/sh
+      - /app/start.sh
+    ports:
+      - "8765:8765"
+    environment:
+      - TZ=America/New_York
+      - RS_PIN=${RS_PIN}        # PIN asked by the page before any button works
+      - RS_NTFY=${RS_NTFY}      # ntfy.sh topic for phone alerts (empty = no alerts)
+      - RS_MAKEMKV_KEY=${RS_MAKEMKV_KEY:-}   # MakeMKV key (purchased, or the free beta key)
+      - RS_DRIVE=/dev/sr0
+    volumes:
+      - /volume1/docker/ripstation:/app
+      - /volume1/Movies:/media/movies
+      - /volume1/TV Shows:/media/tv
+      - /volume1/Home Stuff:/media/home
+    restart: unless-stopped

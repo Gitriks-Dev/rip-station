@@ -1,0 +1,360 @@
+﻿# Pokémon Upscaler - runs on the gaming PC (RTX 5080) for Rip Station's Pokémon Queue.
+# It asks Rip Station on the NAS for the next Pokémon DVD episode, copies it from TV Shows, upscales it to 1080p
+# (deinterlace with ffmpeg, Real-ESRGAN on the graphics card with Video2X, sound and subtitles copied as they are) and
+# writes the result to TV Shows\.upscale. Rip Station files it next to the DVD episode. The DVD file is never changed.
+# Settings are in config.json next to this file. Started at sign-in by the scheduled task "Pokemon Upscaler"
+# (Install.cmd) with no window (conhost --headless), so it can't be closed by accident. Maintained in the Rip Station repo (Gitriks-Dev/rip-station, folder pc-upscaler).
+# 'Self test.cmd' runs it with -SelfTest: a made-up 30-second DVD clip goes through the same steps, nothing is sent.
+param([switch]$SelfTest)
+$ErrorActionPreference = 'Stop'
+$Version = '1.1.1'
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+try { $Host.UI.RawUI.WindowTitle = 'Pokémon Upscaler' } catch {}
+
+# ---------- one copy only ----------
+$created = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Global\PokemonUpscaler', [ref]$created)
+if (-not $created -and -not $SelfTest) { Write-Host 'The Pokémon Upscaler is already running.'; Start-Sleep 5; exit }
+
+# ---------- settings ----------
+$cfgFile = Join-Path $Here 'config.json'
+$C = Get-Content -Raw -Encoding UTF8 $cfgFile | ConvertFrom-Json
+function Opt($name, $default) { if ($C.PSObject.Properties[$name] -and $null -ne $C.$name -and "$($C.$name)" -ne '') { return $C.$name } return $default }
+$RS       = (Opt 'ripstation' 'http://nas.local:8765').TrimEnd('/')
+$TvRoot   = Opt 'tvRoot' 'Z:\'
+$Work     = Opt 'work' (Join-Path $Here 'work')
+$Model    = Opt 'model' 'realesr-animevideov3'
+$Deint    = Opt 'deinterlace' 'bwdif=mode=send_frame:parity=auto:deint=interlaced'
+$Encoder  = Opt 'encoder' 'hevc_nvenc'
+$Quality  = [int](Opt 'quality' 18)
+$Gpu      = [int](Opt 'gpu' 0)                                   # which graphics card nvidia-smi reports on
+$PcName   = Opt 'name' $env:COMPUTERNAME
+$Ffmpeg   = Join-Path $Here 'tools\ffmpeg\bin\ffmpeg.exe'
+$Ffprobe  = Join-Path $Here 'tools\ffmpeg\bin\ffprobe.exe'
+$V2x      = Join-Path $Here 'tools\video2x\video2x.exe'
+$KeyFile  = Join-Path $Here 'key.txt'
+$LogDir   = Join-Path $Here 'logs'
+New-Item -ItemType Directory -Force -Path $Work, $LogDir | Out-Null
+
+function Log($msg) {
+    $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
+    Write-Host $line
+    Add-Content -Encoding UTF8 -Path (Join-Path $LogDir ('upscaler-{0}.log' -f (Get-Date -Format 'yyyy-MM'))) -Value $line
+}
+
+# ---------- keep the PC awake while it works ----------
+Add-Type -Namespace RS -Name Win -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
+[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+'@
+# ES_CONTINUOUS (2147483648) + ES_SYSTEM_REQUIRED (1). Written in decimal: in Windows PowerShell 0x80000000 is a negative
+# number, which doesn't fit the call and used to stop the whole script.
+function Awake($on) { try { if ($on) { [void][RS.Win]::SetThreadExecutionState([uint32]2147483649) } else { [void][RS.Win]::SetThreadExecutionState([uint32]2147483648) } } catch { Log "Couldn't change the sleep setting: $($_.Exception.Message)" } }
+function ShowWindow($show) { try { [void][RS.Win]::ShowWindow([RS.Win]::GetConsoleWindow(), $(if ($show) { 9 } else { 6 })) } catch {} }
+
+# ---------- talking to Rip Station ----------
+$Key = if (Test-Path $KeyFile) { (Get-Content -Raw $KeyFile).Trim() } else { '' }
+function Call($path, $body) {
+    $json = ($body | ConvertTo-Json -Compress -Depth 5)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    try {
+        $r = Invoke-WebRequest -UseBasicParsing -Uri ($RS + $path) -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8' `
+            -Headers @{ 'X-RS-Worker' = $script:Key } -TimeoutSec 30
+        return ($r.Content | ConvertFrom-Json)
+    } catch [System.Net.WebException] {
+        $resp = $_.Exception.Response
+        if ($resp -and [int]$resp.StatusCode -eq 401) { return @{ notLetIn = $true } }
+        throw
+    }
+}
+
+function Pair {
+    Log "Asking Rip Station to let this PC in ($PcName)"
+    $r = Call '/api/upscale/hello' @{ name = $PcName }
+    if ($r.ok) { return }
+    $code = $r.pending
+    Log "Waiting to be let in: open Rip Station, press Upscaler, then 'Let it in' (code $code)"
+    $until = (Get-Date).AddMinutes(30)
+    while ((Get-Date) -lt $until) {
+        Start-Sleep 4
+        $r = Call '/api/upscale/hello' @{ name = $PcName; code = $code }
+        if ($r.token) {
+            $script:Key = $r.token
+            Set-Content -Encoding ASCII -Path $KeyFile -Value $r.token
+            Log 'Rip Station let this PC in.'
+            return
+        }
+        if ($r.denied) { Log "Rip Station didn't let this PC in. Trying again in 10 minutes."; Start-Sleep 600; return }
+    }
+}
+
+# ---------- PC load and temperatures for the Rip Station page ----------
+$NvSmi = @("$env:SystemRoot\System32\nvidia-smi.exe", 'C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+$Lhm = $null
+$LhmDll = Join-Path $Here 'tools\lhm\LibreHardwareMonitorLib.dll'
+if (Test-Path $LhmDll) {
+    try {
+        Add-Type -Path $LhmDll
+        $Lhm = New-Object LibreHardwareMonitor.Hardware.Computer
+        $Lhm.IsCpuEnabled = $true
+        $Lhm.Open()
+    } catch { $Lhm = $null; Log "CPU temperature not available: $($_.Exception.Message)" }
+}
+function Hw {
+    $h = @{}
+    try { $h.cpu = [math]::Round((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average, 0) } catch {}
+    if ($NvSmi) {
+        try {
+            $q = & $NvSmi "--id=$Gpu" '--query-gpu=utilization.gpu,temperature.gpu,power.draw,memory.used,memory.total' '--format=csv,noheader,nounits' 2>$null
+            $p = ($q | Select-Object -First 1) -split ',\s*'
+            if ($p.Count -ge 5) {
+                $h.gpu = [double]$p[0]; $h.gpuTemp = [double]$p[1]; $h.vram = [double]$p[3]; $h.vramTotal = [double]$p[4]
+                $w = 0.0; if ([double]::TryParse($p[2], [ref]$w)) { $h.gpuPower = $w }
+            }
+        } catch {}
+    }
+    if ($Lhm) {
+        try {
+            foreach ($hwItem in $Lhm.Hardware) {
+                $hwItem.Update()
+                $t = $hwItem.Sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value } |
+                    Sort-Object { if ($_.Name -match 'Tctl|Tdie|Package') { 0 } else { 1 } } | Select-Object -First 1
+                if ($t) { $h.cpuTemp = [math]::Round([double]$t.Value, 0) }
+            }
+        } catch {}
+    }
+    return $h
+}
+
+# ---------- the work ----------
+
+$Item = $null
+$LastReport = [datetime]::MinValue
+$Hw = @{}
+function Report($pct, $step, $fps, $eta, [switch]$Force) {
+    if (-not $Force -and ((Get-Date) - $script:LastReport).TotalSeconds -lt 5) { return }
+    $script:LastReport = Get-Date
+    $script:Hw = Hw
+    if ($SelfTest) {
+        Log ('  {0}: {1:N1}%{2}{3}  pc: {4}' -f $step, $pct, $(if ($fps) { ", $fps fps" } else { '' }), $(if ($eta -ge 0) { ", $eta s left" } else { '' }), (($script:Hw.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
+        return
+    }
+    $r = Call '/api/upscale/progress' @{ id = $script:Item.id; pct = [math]::Round($pct, 1); step = $step; fps = $fps; eta = $eta; pc = $script:Hw }
+    if (-not $r.go) { throw 'STOP: Rip Station said to stop (paused or removed from the queue).' }
+}
+
+function Run-Tool($exe, [string[]]$argList, $logName, $onTick) {
+    # Runs a tool hidden, its output going to a file; $onTick reads that file every few seconds to report progress.
+    $out = Join-Path $script:Dir "$logName.out.txt"
+    $err = Join-Path $script:Dir "$logName.err.txt"
+    $quoted = $argList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
+    $p = Start-Process -FilePath $exe -ArgumentList ($quoted -join ' ') -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $p.Handle                                   # without this, ExitCode stays empty in Windows PowerShell
+    try {
+        while (-not $p.HasExited) {
+            Start-Sleep -Milliseconds 1500
+            & $onTick $out $err
+        }
+        $p.WaitForExit()
+    } catch {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
+        throw
+    }
+    if ($p.ExitCode -ne 0) {
+        $tail = ((Get-Content -Tail 6 $err -ErrorAction SilentlyContinue) -join ' | ')
+        throw "$logName failed (exit $($p.ExitCode)): $tail"
+    }
+}
+
+function TailText($file) { try { $fs = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite'); try { $n = [Math]::Min($fs.Length, 8192); [void]$fs.Seek(-$n, 'End'); $b = New-Object byte[] $n; [void]$fs.Read($b, 0, $n); return [Text.Encoding]::UTF8.GetString($b) } finally { $fs.Close() } } catch { return '' } }
+
+function Probe($file) {
+    $j = & $Ffprobe -v error -show_streams -show_format -of json $file | Out-String | ConvertFrom-Json
+    return $j
+}
+
+function Copy-WithProgress($src, $dst, $step, $from, $span) {
+    $in = [IO.File]::OpenRead($src); $outS = [IO.File]::Create($dst)
+    try {
+        $buf = New-Object byte[] (8MB); $total = $in.Length; $done = 0; $t0 = Get-Date
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $outS.Write($buf, 0, $n); $done += $n
+            $el = ((Get-Date) - $t0).TotalSeconds; $rate = if ($el -gt 0) { $done / $el } else { 0 }
+            $eta = if ($rate -gt 0) { [int](($total - $done) / $rate) } else { -1 }
+            Report ($from + $span * $done / [Math]::Max(1, $total)) $step 0 $eta
+        }
+    } finally { $in.Close(); $outS.Close() }
+}
+
+function Do-Item($it) {
+    $script:Item = $it
+    $script:Dir = Join-Path $Work $it.id
+    if (Test-Path $script:Dir) { Remove-Item -Recurse -Force $script:Dir }
+    New-Item -ItemType Directory -Force -Path $script:Dir | Out-Null
+    $src = Join-Path $TvRoot ($it.rel -replace '/', '\')
+    $dvd = Join-Path $script:Dir 'dvd.mkv'
+    $pre = Join-Path $script:Dir 'prepared.mkv'
+    $up  = Join-Path $script:Dir 'upscaled.mkv'
+    $fin = Join-Path $script:Dir 'final.mkv'
+    Log "Starting $($it.label): $src"
+    $t0 = Get-Date
+
+    # 1. copy the DVD episode from the NAS (0-3%)
+    if (-not (Test-Path -LiteralPath $src)) { throw "Can't find $src on the NAS" }
+    Copy-WithProgress $src $dvd 'Copying the DVD episode from the NAS' 0 3
+    Process-Episode $dvd $pre $up $fin
+
+    # 6. send it to the NAS (96-100%)
+    $dropDir = Join-Path $TvRoot '.upscale'
+    New-Item -ItemType Directory -Force -Path $dropDir | Out-Null
+    $part = Join-Path $dropDir ($it.id + '.part')
+    $final = Join-Path $dropDir ($it.id + '.mkv')
+    Remove-Item -Force -ErrorAction SilentlyContinue $part, $final
+    Copy-WithProgress $fin $part 'Sending the upscaled episode to the NAS' 96 4
+    if ((Get-Item $part).Length -ne (Get-Item $fin).Length) { throw 'The copy on the NAS is the wrong size' }
+    Rename-Item -LiteralPath $part -NewName ($it.id + '.mkv')
+    $r = Call '/api/upscale/done' @{ id = $it.id }
+    if (-not $r.ok) { Remove-Item -Force -ErrorAction SilentlyContinue $final; throw 'STOP: Rip Station no longer wanted this episode.' }
+    Log ("Finished {0} in {1:hh\:mm\:ss} ({2:N1} GB)" -f $it.label, ((Get-Date) - $t0), ((Get-Item $fin).Length / 1GB))
+}
+
+function Process-Episode($dvd, $pre, $up, $fin) {
+    # 2. what is it: size, shape, frame rate, interlacing
+    $info = Probe $dvd
+    $v = $info.streams | Where-Object { $_.codec_type -eq 'video' } | Select-Object -First 1
+    $dur = [double]$info.format.duration
+    $w = [int]$v.width; $h = [int]$v.height
+    $dar = 4.0 / 3.0
+    if ($v.display_aspect_ratio -match '^(\d+):(\d+)$' -and [int]$Matches[2] -gt 0) { $dar = [int]$Matches[1] / [double][int]$Matches[2] }
+    elseif ($h -gt 0) { $dar = $w / [double]$h }
+    $outH = 1080
+    $outW = [int]([math]::Round($outH * $dar / 4) * 4)          # 1440 for 4:3, 1920 for 16:9
+    $preW = [int]($outW / 2); $preH = [int]($outH / 2)        # Real-ESRGAN doubles it
+    Log ("  {0}x{1}, {2}, field order {3}, {4} -> {5}x{6}" -f $w, $h, $v.display_aspect_ratio, $v.field_order, (New-TimeSpan -Seconds $dur).ToString('hh\:mm\:ss'), $outW, $outH)
+
+    # 3. deinterlace and square the pixels (3-10%), lossless in between
+    $prog = Join-Path $script:Dir 'prepare.progress.txt'
+    $vf = (@($Deint, "scale=${preW}:${preH}:flags=lanczos", 'setsar=1') | Where-Object { $_ }) -join ','
+    Run-Tool $Ffmpeg @('-hide_banner', '-y', '-i', $dvd, '-map', '0:v:0', '-vf', $vf, '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'yuv420p', '-an', '-sn', '-dn',
+        '-progress', $prog, '-nostats', $pre) 'prepare' {
+        param($o, $e)
+        $t = TailText $prog
+        $m = [regex]::Matches($t, 'out_time_us=(\d+)')
+        if ($m.Count -and $dur -gt 0) { $s = [double]$m[$m.Count - 1].Groups[1].Value / 1e6; Report (3 + 7 * [Math]::Min(1, $s / $dur)) 'Deinterlacing' 0 -1 }
+    }
+
+    # 4. upscale on the graphics card (10-95%)
+    $frames = 0
+    try { $pi = & $Ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 $pre; $frames = [int]($pi | Select-Object -First 1) } catch {}
+    $enc = @('-c', $Encoder)
+    if ($Encoder -like '*nvenc*') { $enc += @('-e', 'preset=p6', '-e', 'tune=hq', '-e', 'rc=vbr', '-e', "cq=$Quality") }
+    elseif ($Encoder -eq 'libx265') { $enc += @('-e', "crf=$Quality", '-e', 'preset=medium') }
+    $tUp = Get-Date
+    $script:UpFps = 0
+    Run-Tool $V2x (@('-i', $pre, '-o', $up, '-p', 'realesrgan', '-s', '2', '--realesrgan-model', $Model, '--pix-fmt', 'p010le') + $enc) 'upscale' {
+        param($o, $e)
+        $t = TailText $o                                   # Video2X writes 'frame=123/39600 (0.31%); fps=40.1; ...'
+        $m = [regex]::Matches($t, 'frame=(\d+)/(\d+)')
+        $done = 0; $tot = $frames
+        if ($m.Count) { $last = $m[$m.Count - 1]; $done = [int]$last.Groups[1].Value; if ([int]$last.Groups[2].Value -gt 0) { $tot = [int]$last.Groups[2].Value } }
+        $el = ((Get-Date) - $tUp).TotalSeconds
+        $fps = if ($el -gt 0 -and $done -gt 0) { [math]::Round($done / $el, 1) } else { 0 }
+        $script:UpFps = $fps
+        $frac = if ($tot -gt 0) { [Math]::Min(1, $done / $tot) } else { 0 }
+        $eta = if ($fps -gt 0 -and $tot -gt 0) { [int](($tot - $done) / $fps) } else { -1 }
+        Report (10 + 85 * $frac) 'Upscaling on the graphics card' $fps $eta
+    }
+
+    # 5. put the sound, subtitles and chapters back (95-96%)
+    Report 95 'Adding the sound and subtitles' 0 -1 -Force
+    Run-Tool $Ffmpeg @('-hide_banner', '-y', '-i', $up, '-i', $dvd, '-map', '0:v:0', '-map', '1:a?', '-map', '1:s?', '-map_chapters', '1', '-map_metadata', '1',
+        '-c', 'copy', '-metadata:s:v:0', "title=1080p Upscale ($Model)", '-metadata:s:v:0', 'language=eng', $fin) 'mux' { param($o, $e) Report 95.5 'Adding the sound and subtitles' 0 -1 }
+    $chk = Probe $fin
+    $fv = $chk.streams | Where-Object { $_.codec_type -eq 'video' } | Select-Object -First 1
+    $fd = [double]$chk.format.duration
+    if ([int]$fv.height -lt 1000) { throw "The upscaled episode is only $($fv.width)x$($fv.height)" }
+    if ([Math]::Abs($fd - $dur) -gt 2) { throw ("The upscaled episode is {0:N0} s long but the DVD episode is {1:N0} s" -f $fd, $dur) }
+    $na = @($info.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+    $nf = @($chk.streams | Where-Object { $_.codec_type -eq 'audio' }).Count
+    if ($na -ne $nf) { throw "Sound tracks went missing ($nf of $na)" }
+    Log ("  upscaled: {0}x{1}, {2:N0} s, {3:N2} GB, {4:N1} fps on the graphics card" -f $fv.width, $fv.height, $fd, ((Get-Item $fin).Length / 1GB), $script:UpFps)
+}
+
+# ---------- self test: a made-up DVD clip through the same steps ----------
+if ($SelfTest) {
+    ShowWindow $true
+    $out = Join-Path $LogDir 'self-test-tools.txt'
+    & $V2x --help *> $out
+    '----- video2x --list-devices' | Add-Content $out; & $V2x --list-devices *>> $out
+    '----- video2x --version' | Add-Content $out; & $V2x --version *>> $out
+    '----- ffmpeg nvenc encoders' | Add-Content $out; & $Ffmpeg -hide_banner -encoders 2>$null | Select-String 'nvenc' | Add-Content $out
+    Log "Self test: tool details saved to $out"
+    Awake $true; Awake $false
+    Log 'Self test: keep-awake works'
+    $script:Item = @{ id = 'selftest' }
+    $script:Dir = Join-Path $Work 'selftest'
+    if (Test-Path $script:Dir) { Remove-Item -Recurse -Force $script:Dir }
+    New-Item -ItemType Directory -Force -Path $script:Dir | Out-Null
+    $dvd = Join-Path $script:Dir 'dvd.mkv'
+    Log 'Self test: making a 30-second interlaced DVD-size clip with sound'
+    & $Ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=720x480:rate=60000/1001,format=yuv420p' -f lavfi -i 'sine=frequency=440:sample_rate=48000' `
+        -t 30 -vf 'interlace=scan=tff,setdar=4/3' -c:v mpeg2video -flags +ildct+ilme -b:v 6M -c:a ac3 -ac 2 -b:a 192k $dvd
+    if (-not (Test-Path $dvd)) { Log 'SELF TEST FAILED: could not make the test clip (see the red lines above)'; Read-Host | Out-Null; exit }
+    $t0 = Get-Date
+    try {
+        Process-Episode $dvd (Join-Path $script:Dir 'prepared.mkv') (Join-Path $script:Dir 'upscaled.mkv') (Join-Path $script:Dir 'final.mkv')
+        Log ('SELF TEST PASSED in {0:N0} s. The upscaled clip is {1}' -f ((Get-Date) - $t0).TotalSeconds, (Join-Path $script:Dir 'final.mkv'))
+    } catch {
+        Log "SELF TEST FAILED: $($_.Exception.Message)"
+    }
+    Write-Host ''; Write-Host 'You can close this window.'
+    Read-Host | Out-Null
+    exit
+}
+
+# ---------- main loop ----------
+Log "Pokémon Upscaler $Version started. Rip Station: $RS, TV Shows: $TvRoot, model: $Model, encoder: $Encoder"
+foreach ($t in @($Ffmpeg, $Ffprobe, $V2x)) { if (-not (Test-Path $t)) { Log "Missing $t - the tools aren't installed."; Start-Sleep 30; exit 1 } }
+if (-not (Test-Path $TvRoot)) {
+    # the mapped drive may not be connected yet at sign-in: use its network path instead
+    $letter = $TvRoot.Substring(0, 1)
+    $unc = (Get-ItemProperty -Path "HKCU:\Network\$letter" -ErrorAction SilentlyContinue).RemotePath
+    if ($unc) { $TvRoot = $unc.TrimEnd('\') + '\'; Log "Using $TvRoot for TV Shows" }
+}
+$idleNote = ''
+trap { Log "The upscaler stopped because of an error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"; break }
+while ($true) {
+    try {
+        if (-not $Key) { Pair; continue }
+        $r = Call '/api/upscale/next' @{ name = $PcName }
+        if ($r.notLetIn) { $Key = ''; Remove-Item -Force -ErrorAction SilentlyContinue $KeyFile; continue }
+        if (-not $r.item) {
+            Awake $false
+            $note = if ($r.paused) { 'Paused in Rip Station.' } else { 'Nothing to upscale. Checking again every minute.' }
+            if ($note -ne $idleNote) { Log $note; $idleNote = $note }
+            # keep telling Rip Station this PC is here
+            Start-Sleep 60
+            [void](Call '/api/upscale/hello' @{ name = $PcName })
+            continue
+        }
+        $idleNote = ''
+        Awake $true
+        try {
+            Do-Item $r.item
+        } catch {
+            $why = $_.Exception.Message
+            if ($why -like 'STOP:*') { Log "Stopped $($r.item.label): $($why.Substring(6))"; continue }
+            Log "FAILED $($r.item.label): $why"
+            try { [void](Call '/api/upscale/fail' @{ id = $r.item.id; error = $why }) } catch {}
+        } finally {
+            $script:Item = $null
+            if ($script:Dir -and (Test-Path $script:Dir)) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $script:Dir }
+        }
+    } catch {
+        Awake $false
+        $msg = "Can't reach Rip Station ($($_.Exception.Message)). Trying again in a minute."
+        if ($msg -ne $idleNote) { Log $msg; $idleNote = $msg }
+        Start-Sleep 60
+    }
+}

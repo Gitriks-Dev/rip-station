@@ -1,0 +1,10 @@
+{
+  "ripstation": "http://nas.local:8765",
+  "tvRoot": "Z:\\",
+  "work": "",
+  "model": "realesr-animevideov3",
+  "deinterlace": "bwdif=mode=send_frame:parity=auto:deint=interlaced",
+  "encoder": "hevc_nvenc",
+  "quality": 18,
+  "gpu": 0
+}

@@ -1,0 +1,314 @@
+# Changelog
+
+Patch notes for every Rip Station release, newest first. Each version gets its own GitHub release.
+
+**Version numbers** are `MAJOR.MINOR.PATCH`:
+- **MAJOR:** a big change to how Rip Station works or looks, or one that needs the Docker setup changed.
+- **MINOR:** a new feature or setting.
+- **PATCH:** a bug fix, a wording change or a small tweak.
+
+The page shows the running version at the bottom of the settings panel (gear icon).
+
+## [Unreleased]
+
+## [24.5.0] - 2026-12-05
+
+### Changed
+- **The format logos now live in their own `logos` folder** next to Rip Station instead of inside the page. They look the same as before. The page also loads faster, because the pictures are downloaded once and kept by the browser.
+- **A logo that's missing shows as a plain text badge** (for example "DTS:X"), so Rip Station still works without any logo files. This is what lets Rip Station be shared publicly without the trademarked logos.
+
+## [24.4.2] - 2026-12-05
+
+### Changed
+- **MakeMKV gets fresh key data for every disc**, not just the first disc of each day, as you asked. If an online check ever hangs, the stuck-read check still stops it.
+
+## [24.4.1] - 2026-12-05
+
+### Fixed
+- **The daily MakeMKV online check could be used up by a restart.** Starting Rip Station counted as the day's online read even with no disc in the drive, so the next disc would have been read offline. Now the day only counts once a disc has actually been read with internet access.
+
+## [24.4.0] - 2026-12-05
+
+### Changed
+- **MakeMKV gets fresh key data again.** To stop it hanging on internet lookups, Rip Station had kept MakeMKV offline since November 11, so it never downloaded the key data newer 4K discs need. The Hunger Games: Catching Fire 4K then wouldn't open on the NAS, while the same drive opened it on the PC after MakeMKV there downloaded its latest key data. Now MakeMKV goes online for the first disc of each day, and for the second try at any disc that wouldn't open. The second try also waits a little longer, so the drive has time to recover after a failed read.
+
+## [24.3.2] - 2026-12-05
+
+### Fixed
+- **A 4K movie disc with lots of extras was ripped as a TV show.** The Hunger Games: Catching Fire 4K has 8 extras in 1080p that add up to 136 minutes, and the film itself runs 146 minutes. Rip Station took the film for a "Play All" of the extras and ripped the extras as episodes. A Play All now has to have the same picture as its episodes, so a 4K film is never mistaken for one, and the disc is ripped as the movie.
+
+## [24.3.1] - 2026-12-05
+
+### Fixed
+- **A rip that was cut off no longer gets stuck when it starts again.** When Rip Station restarted in the middle of The Hunger Games, the half-written file stayed in the work folder. On the next try MakeMKV asked "already exists, overwrite it?" in Activity and waited for an answer forever, stuck at 0%. Now half-written files are cleared before a title is ripped (finished titles are still kept), and MakeMKV can never wait for an answer again.
+
+## [24.3.0] - 2026-12-05
+
+### Added
+- **Sound in the Ripping Library.** Point at a movie in the Library (or tap it on a phone) and its poster shows the sound worth knowing about: Dolby Atmos (TrueHD), DTS:X or DTS-HD Master Audio, with the number of channels. The same is in the movie's tooltip. It is read from Jellyfin, so it covers every movie already ripped. Movies with none of the three show nothing.
+
+## [24.2.2] - 2026-12-05
+
+### Changed
+- **The DTS:X and DTS-HD Master Audio logos you sent** are on the sound badges, in place of the old DTS logo with "HD MA" written next to it. Each has a version with white letters for the dark look and dark letters for the light look.
+
+## [24.2.1] - 2026-12-05
+
+### Changed
+- **Only the sound you care about is shown.** The badges show Dolby TrueHD Atmos, DTS:X and DTS-HD Master Audio, the best of each when a disc has both kinds. Plain Dolby Digital, stereo and dubbed tracks (Spanish, French and so on) are no longer listed under them. A disc with none of the three shows no sound badge.
+
+## [24.2.0] - 2026-12-05
+
+### Added
+- **"Not this movie?": pick the film yourself.** Under the movie's name while a disc rips there is a **Not this movie?** button. It opens a search (Jellyfin's film search, with posters and a line about each film); type the name, add the year if you know it, and tap the right film. Rip Station then shows that film's name, year and poster, and files the disc as `Name (Year)`. If the film isn't in the list, **Use "…" as typed** takes the name you typed. Films still in cinemas are marked and listed last.
+- **Your pick is remembered for that disc.** Rip the same disc again and it is recognized as your pick straight away.
+- **Change the movie of a disc that couldn't be filed.** The "could not be filed" note has a **Change movie** button too; after you pick, the disc is filed again under the new name.
+- **The Blu-ray and DVD logos you sent.** A Blu-ray shows the Blu-ray Disc logo, and a DVD the DVD Video logo, on the strip across the top of the case and first in the row of badges, the way a 4K disc shows the Ultra HD logos.
+
+### Fixed
+- **The wrong film's poster for discs with a short title.** The poster search took the first film it found, and search sites list the newest, most popular film first, so The Hunger Games disc came up as The Hunger Games: Sunrise on the Reaping, which is still in cinemas. Now films too new to be on a disc are skipped, and a film with exactly the disc's title wins over one whose title only starts the same.
+- **Pokémon Upscaler 1.1.1 (on the PC):** it stopped silently right after starting, before it ever checked in with Rip Station, so the Upscaler page showed the PC as not connected. The keep-the-PC-awake call was given a number Windows PowerShell can't pass, and that error ended the program. Fixed, and any unexpected error is now written to its log. The self test checks this step too.
+
+## [24.1.1] - 2026-12-05
+
+### Changed
+- **The Pokémon Upscaler on the PC runs in the background with no window** (upscaler 1.1.0). Before, it ran in a PowerShell window, and closing that window stopped it. Now there is nothing on the PC to close by accident. Control it from the Upscaler page (Pause / Resume); Uninstall.cmd stops it for good. Run Install.cmd once more to switch to the new way.
+- The Upscaler page says "not connected" when the PC hasn't checked in for 2 minutes, and the let-in request no longer points to a window on the PC.
+
+## [24.1.0] - 2026-12-05
+
+### Added
+- **The Poké Ball shows wherever Rip Station recognizes Pokémon.** While a Pokémon disc rips, a Poké Ball appears on the disc case and under the disc's details, with a line saying whether the episodes will go to the Upscaler (DVD) or not (Blu-ray). The Upscaler button at the top and every episode on the Upscaler page carry it too. The picture is the one you sent, with its transparent background kept.
+
+## [24.0.0] - 2026-12-05
+
+### Added
+- **Upscaler: Pokémon DVD episodes are upscaled to 1080p on the gaming PC.** A new **Upscaler** button at the top, next to Library and Activity, opens its own page. Every Pokémon episode ripped from a DVD (not a Blu-ray, and no other show) goes in its queue after it's filed. The Pokémon Upscaler program on the gaming PC (in E:\DVD Upscaler) takes one episode at a time: it deinterlaces it, upscales it with Real-ESRGAN on the RTX 5080, puts the DVD's sound, subtitles and chapters back, and sends it to the NAS.
+- **Both versions are kept, and the upscale is the default.** Pokémon DVD episodes are now named by resolution: `Pokemon - S01E01 - 480p DVD.mkv`, with the upscale filed next to it as `Pokemon - S01E01 - 1080p Upscale.mkv`. Rip Station asks Jellyfin to show the two as one episode with two versions, and Jellyfin plays the 1080p one first. The DVD file is never changed.
+- **Live progress on the Upscaler page:** the episode being upscaled, its progress, speed and time left, plus the PC's CPU load, graphics card load, temperature, power and video memory. Below that, every episode in the queue: waiting, done or failed, with Try again, Remove and Upscale again.
+- **Pause and Resume.** Pause stops the PC right away (for example when you want to play a game); that episode starts over when you resume.
+- **The PC is let in once.** The first time the Pokémon Upscaler starts, the Upscaler button shows a "!" and the page asks to let it in, with a code that matches the one on the PC. "Disconnect the PC" takes that back.
+- **Look for episodes** finds Pokémon DVD episodes already on the NAS that aren't upscaled or in the queue.
+- An episode that fails is tried once more; a PC that stops answering for 15 minutes gives its episode back to the queue. You get a phone alert when the whole queue is done, or when an episode fails.
+
+## [23.4.0] - 2026-12-02
+
+### Changed
+- **When a disc has two cuts of the movie, Rip Station picks the one with the better sound.** Before, it always took the longest version. On the Fast & Furious 6 4K disc, that was the "extended" cut, only about a minute longer and with plain DTS 5.1, while the theatrical cut has DTS:X. Now it takes the theatrical DTS:X one and says why in Activity. If both cuts have the same sound, it still takes the longest. Commentary tracks and short bonus features don't count.
+
+## [23.3.0] - 2026-12-02
+
+### Changed
+- **The best Dolby track and the best DTS track are both lit.** When a disc has both kinds of sound, for example Dolby TrueHD Atmos and DTS:X, both badges now light up, each showing the highest-end version on the disc. Before, only the disc's first track was lit. A disc with only Dolby tracks (like the Star Wars 4K discs) or only DTS tracks still shows just that one. Commentary tracks are never picked.
+- **HDR10 shows while the disc rips.** MakeMKV doesn't name HDR10 in its disc info, so before this it only showed up when a title had finished. Every HDR Ultra HD Blu-ray carries HDR10, so a 4K disc now shows it from the start, and the finished file confirms it.
+- **Dolby Vision is spotted on the disc when MakeMKV shows its extra picture layer**, so it can light up from the start too, next to HDR10. Otherwise it still appears once the title has finished ripping.
+- The small line under the badges now says the formats are checked again in the ripped file when the title finishes (that is when the check happens).
+
+## [23.2.1] - 2026-12-02
+
+### Changed
+- **Plain HDR10 gets the logo too.** A disc with ordinary HDR10 now shows the same colourful HDR logo as HDR10+, made from the file you sent with the "+" taken off so it reads "HDR10". Discs that really have HDR10+ keep the full logo with the "+", so you can still tell the two apart. Before, plain HDR10 only had Rip Station's own small icon.
+
+## [23.2.0] - 2026-12-02
+
+### Changed
+- **The Ultra HD Blu-ray logo you sent** is on the strip across the top of the case for 4K discs, in white on black with its background removed, in place of the plain "4K Ultra HD" lettering.
+- **The Ripping Library is hidden until you ask for it.** It no longer sits along the bottom of the page. Press **Library** at the top and it comes up as a sheet with every movie in a grid of posters, newest first, with the count. Close it with the X, Escape or a click outside. The rip now has the whole page to itself.
+
+## [23.1.1] - 2026-12-02
+
+### Fixed
+- A small timer added with the Ripping Library could keep Rip Station's own checks waiting five minutes before they finished. Nothing you would notice on the page.
+
+## [23.1.0] - 2026-12-02
+
+### Added
+- **Ripping Library**, in place of "Ripped lately": a row along the bottom with every movie you have ripped, newest first, with its poster, name and year, and a count. Scroll it sideways with the mouse wheel, a swipe, or the two arrows. The list and posters come from Jellyfin, so it also has the movies ripped before Rip Station kept a history. If Jellyfin isn't connected it lists the folders in Movies without posters.
+- **The 4K Ultra HD icon you sent** is now the icon on the browser tab and the mark at the top left, in place of the plain disc.
+
+### Changed
+- **A new case and disc.** The cover is now a disc case like the ones on your shelf, with a strip across the top that says what it is (4K Ultra HD in black, Blu-ray in blue, DVD in grey), a spine and a faint reflection. The disc slides out from behind it instead of sitting on top of the artwork. It is a picture disc: the film's art is printed on it and turns slowly while light sweeps across. Progress runs down the disc's free edge, from the top at 0% to the bottom at 100%.
+- **Sharper posters.** New rips get their poster through Jellyfin's film search, which has large ones, before falling back to Wikipedia's small pictures. Posters already saved are not replaced.
+
+## [23.0.1] - 2026-12-02
+
+### Added
+- **The DTS:X logo**, from the file you sent, with its white background removed. DTS:X tracks now show it (white lettering on the dark page, black on the light one); other DTS tracks keep the DTS logo.
+
+## [23.0.0] - 2026-12-02
+
+### Changed
+- **A whole new look: the screening room.** The page is rebuilt around the film in the drive.
+  - **The film fills the room.** Its poster, far out of focus, is the backdrop of the whole page, slowly drifting, with a little film grain over it. When the drive is empty, the last film you ripped leaves a faint glow.
+  - **The page takes the film's colour.** One colour is picked from the poster and used for the progress ring, the badges and the highlights, so every film looks different. Without a poster it is the usual amber. Red is kept for problems, so a red poster gives a warm orange-red.
+  - **The case and the disc.** The cover stands large on the left with the disc spinning in front of it, and a ring around the disc fills as the rip goes.
+  - **Big title, poster-style facts.** The title is large, and the facts under it (length, size, where it goes) are set like the small print at the foot of a film poster.
+  - **Everything floats on frosted glass:** the buttons, notices, settings and messages.
+  - **Activity, History and Duplicates are in a drawer.** Press **Activity** at the top to slide it in from the right; press the X, Escape or anywhere outside to close it. The rip gets the whole screen the rest of the time.
+  - **Titles list only when needed.** A film with one title shows just the big percentage. Discs with several titles (TV episodes, family clips) show the list in a glass panel, in place of the "Ripped lately" row.
+  - "Ripped lately" is one row of covers along the bottom.
+- Light mode is kept and follows the same design.
+
+### Added
+- **The real format logos**, from the image files you sent: 4K Ultra HD, Dolby Vision, HDR10+, Dolby Atmos and DTS. They show in the badges under the title, in versions made to be clearly visible on both the dark and the light page (white lettering on dark, black on light). Formats you sent no logo for (plain HDR10, Dolby Digital, 1080p and others) keep Rip Station's own small icons.
+- **HDR10+ is now detected** in the finished file, so the HDR10+ logo can light up. Before, such a disc showed as plain HDR10.
+
+## [22.1.0] - 2026-12-02
+
+### Added
+- **Format badges.** The picture and sound formats of the disc being ripped now show as lit badges, like the indicators in an AV receiver's display: 4K (or 1080p), Dolby Vision with its profile, HDR10, and the main audio track (for example Dolby TrueHD Atmos 7.1 or DTS:X 7.1) with a "Lossless" mark when it is. Each kind has its own small icon: picture size, HDR, Dolby sound, DTS sound and other sound. The icons are Rip Station's own drawings, not the companies' logos. The disc's other audio tracks sit underneath as unlit badges, and the codec, frame rate and subtitle count are in the small line below.
+- **Ambient light.** While a film is in the drive, the page is lit by its poster, far out of focus, the way a TV lights a dark room. When the drive is empty, the last film you ripped leaves a faint glow.
+
+### Changed
+- The big percentage shows the whole number large and the decimals small (37.42%), so it reads at a glance.
+- The progress bar of the title being ripped is a little thicker, glows, and has a moving sheen.
+- The poster in the drive has a glossy case highlight, and the covers under "Ripped lately" have a case edge and lift when you point at them.
+
+## [22.0.2] - 2026-12-02
+
+### Fixed
+- After a title failed, the slower second try started one second later, while the drive was still recovering, and MakeMKV gave up at once with "Failed to open disc". That counted as a failed try, so the disc was given up on without ever really being read slowly (this happened to Revenge of the Sith). Now Rip Station waits until the drive says the disc is ready, plus 15 seconds, before the next try, and if MakeMKV still can't open the disc it waits and starts that same try again instead of counting it.
+
+## [22.0.1] - 2026-12-02
+
+### Fixed
+- Right after a rip started, the percentage jumped to 20-25% and then fell back to 0%. That was MakeMKV scanning the disc again before it starts saving, not the rip itself. Now the page stays at 0.00% and says "Scanning the disc before saving" until MakeMKV starts writing the file, and the time left and speed start counting from there.
+
+## [22.0.0] - 2026-12-02
+
+### Changed
+- **Rip Station now works with Jellyfin instead of Plex.** Everything on the page and in phone alerts says Jellyfin, and Settings has a **Connect to Jellyfin** button in place of the Plex one. It shows a 6-digit code: approve it in Swiftfin (Settings, then Quick Connect) or on the Jellyfin web page (your profile, then Quick Connect), signed in as your administrator. After that, Rip Station asks Jellyfin to look for new files right after every disc is filed, so new movies, episodes and home videos show up within a minute or two. Settings warns you if the approval came from a user who isn't an administrator, or if the login stops working.
+- **Editions are named the Jellyfin way:** a disc marked Extended or Director's Cut is now filed as `Gladiator (2000) - Extended Edition.mkv` instead of `{edition-Extended Edition}`, which only Plex understood. Two-disc movies (Lord of the Rings, The Hobbit) are named the same way. Movies already on the NAS are not renamed.
+- **Ripping progress shows two decimals** (0.30% instead of 0%), on the big number, on each title and in the browser tab, so you can see a rip creeping forward or stuck.
+
+### Removed
+- Connect to Plex, the Plex scan after a movie is filed, and the Plex series catch-up. The old `data/plex.json` and `data/series-refreshed.json` are no longer used and can be deleted.
+
+## [21.5.2] - 2026-12-02
+
+### Fixed
+- The format check of a title's file could read a file that was only partly written and replace the disc's correct formats with a wrong, incomplete one (on Revenge of the Sith it showed no picture and one Dolby Digital Plus track). Now the check is only trusted when it finds the picture and all the audio tracks; otherwise it tries again further into the file, and once more when the title is finished.
+- Audio channels showed as "5.1(side)". They now show as "5.1".
+- MakeMKV's messages appeared twice in each disc's log.
+
+## [21.5.1] - 2026-12-02
+
+### Fixed
+- The video and audio formats under the disc's name were squeezed into a narrow column, a few words per line. They now run across the full width.
+
+## [21.5.0] - 2026-12-02
+
+### Added
+- **Video and audio formats on the page while a disc rips.** Under the disc's name you now see the picture (for example 4K, HEVC 10-bit, Dolby Vision profile 7 + HDR10, 23.976 fps), the audio tracks (for example Dolby TrueHD Atmos 7.1 · English, then the others) and how many subtitle tracks there are. It starts with what the disc reports, then checks again in the ripped file itself a few seconds into each title, which is the exact answer, including Dolby Vision and HDR10. The formats also go into the disc's log.
+
+## [21.4.0] - 2026-12-02
+
+### Added
+- **A log for every disc.** Everything that happens to one disc now also goes into its own log file: reading it, which titles were picked, every message from MakeMKV (read errors included), and filing it. When a movie is filed, its log is renamed after the movie, for example `2026-12-02 11.05.12 Avengers Infinity War (2018).log`. The logs are in `docker/ripstation/data/logs/discs` on the NAS.
+- **See the log** link on each entry in History, which opens that disc's log.
+- **Logs per disc** link in the Log tab, next to "Open the full log": a list of every disc's log, newest first.
+
+## [21.3.0] - 2026-11-17
+
+### Removed
+- **Studio collections**, at your request. Rip Station no longer adds movies to studio collections like Pixar, DreamWorks or Universal, and the "Studio collections" setting is gone. The existing studio collections were deleted from Plex. Plex's own series collections (Cars, Shrek, Harry Potter, ...) are untouched, and Plex groups movies on its own as before.
+
+### Kept
+- Connect to Plex, the immediate Plex scan after a movie is filed, and the series catch-up: an older movie joins its series collection when the next movie in the series arrives, as Shrek did. Rip Station only asks Plex to refresh; it never adds or removes collections itself.
+
+## [21.2.2] - 2026-11-16
+
+### Changed
+- Studio collection messages on the Rip Station page now name the movies. For example: "Added Shrek Forever After to the DreamWorks collection in Plex" and "Made the Illumination collection in Plex for Despicable Me". The old "Added to the DreamWorks collection (1 movie)", shown right after Despicable Me was filed, looked as if Despicable Me had gone into DreamWorks. It had gone into Illumination.
+
+## [21.2.1] - 2026-11-16
+
+### Fixed
+- An older movie now joins its series collection when a later movie in the series is added. Plex only makes a series collection once it has two movies, so Shrek (2001) wasn't in the Shrek Collection when Shrek 2 arrived. Studio sorting had also locked each movie's collection list, which stopped Plex from adding it later. Studio sorting now leaves the list unlocked; Plex keeps the studio collections on a refresh. After a movie is filed, Rip Station asks Plex to refresh older movies whose title matches a series collection they aren't in, at most once a day per movie, and Plex decides whether they belong.
+
+## [21.2.0] - 2026-11-16
+
+### Added
+- **Studio collections for the big live-action studios:** Amazon MGM (MGM, United Artists, EON), Warner Bros. (including New Line), Universal, Paramount, Sony Pictures (Columbia, TriStar, Screen Gems), 20th Century and Lionsgate.
+- **A whole series goes to its studio.** Plex often credits a production company instead of the studio, so a series can be split across several names. Now the whole series follows the studio most of its movies belong to: all 8 Fast & Furious films go to Universal, all 5 Bond films to Amazon MGM, and Pirates: At World's End joins the other Pirates films in Disney. On a tie the series goes to both, like Transformers in DreamWorks and Paramount.
+
+## [21.1.1] - 2026-11-16
+
+### Changed
+- Studio collections are now normal Plex collections instead of smart ones. Plex tucks normal collections away when you browse Movies, but not smart ones, so before this WALL·E or Kung Fu Panda still showed up loose even though they were in Pixar and DreamWorks. Now every movie from a studio on the list sits inside its studio collection, and in its series collection too, like Cars in both "Pixar" and "Cars Collection".
+- Movies credited to Pacific Data Images, DreamWorks' animation partner on Shrek, go into DreamWorks.
+
+## [21.1.0] - 2026-11-16
+
+### Added
+- **Studio collections in Plex.** When the first movie from a studio like Pixar, DreamWorks, Marvel, Disney, Lucasfilm, Illumination, Studio Ghibli, Sony Pictures Animation, Blue Sky, Laika, Aardman or Warner Bros. Animation is added, Rip Station makes a collection for it in Plex. These are smart collections, so later movies from that studio join on their own. Both DreamWorks names (Animation and Pictures) go into one "DreamWorks" collection.
+- A collection is made only once. If you delete one in Plex, it stays deleted.
+- After a movie is filed, Rip Station asks Plex to scan right away, so new movies show up within a minute or two instead of up to 15.
+- **Settings, then Plex:** "Connect to Plex" shows a 4-letter code to enter at plex.tv/link. Your Plex login stays on the NAS and is never stored anywhere else. Once connected, "Studio collections" can be switched on or off, and there's a Disconnect link.
+
+## [21.0.3] - 2026-11-16
+
+### Fixed
+- Discs that carry the year in their own title, like "How to Train Your Dragon (2025)", now use that year. Before, the Wikipedia lookup searched the whole title including "(2025)", found nothing, and the movie had no year. That's why 21.0.2 still held the live-action How to Train Your Dragon in Needs review.
+- Such a disc is no longer filed with the year twice, as in "Name (2025) (2025)".
+
+## [21.0.2] - 2026-11-16
+
+### Fixed
+- A remake can now be filed next to the original. The live-action How to Train Your Dragon (2025) was held in "Needs review" with "A folder for this movie already exists" because the animated one (2010) was already in Movies. The duplicate check now counts a folder with a different year as a different film. Ripping the same film twice is still caught.
+
+## [21.0.1] - 2026-11-16
+
+### Fixed
+- Movies that were remade under the same name get the right year. How to Train Your Dragon (2010) and How to Train Your Dragon 2 (2014) were filed as 2025 and 2027, the years of the live-action remake and its sequel, so Plex matched them to the live-action films and put them in a "Live-Action" collection until they were fixed by hand. Rip Station now compares the disc's running time with each version's, and skips films that haven't come out yet.
+- If the running time still can't tell two versions apart, a warning appears on the page so you can check the year in Plex.
+
+## [21.0.0] - 2026-11-14
+
+First release from GitHub. It's the same code that has run on the NAS since Nov 14, 16:08.
+
+### Changed
+- The disc check every 2 s no longer runs `blkid` while the same disc stays in. It uses the drive status call and the sysfs size and remembers the label, so a waiting drive can spin down.
+- Version numbers now use `MAJOR.MINOR.PATCH`. The settings footer shows `v21.0.0` once Rip Station is next restarted.
+
+---
+
+Releases before 21.0.0 used plain numbers and were not kept in git. Their notes come from the project notes.
+
+## v20 (Nov 14, 2026)
+- Cool-down between long rips: after a rip longer than 20 min, the next disc waits (default 20 min). The page shows "Cooling down" with a "Start now" button (`force`).
+- Settings, then Cool-down: Off / 10 / 20 / 30 min (`cooldown`). The end of the last long rip is kept in `data/last-long-rip.json`.
+
+## v19 (Nov 14, 2026)
+- Slow reading also sends SCSI SET STREAMING (SG_IO), and adds a MakeMKV `speed_<vendor_product_rev_extra_serial>` entry built from the drive's INQUIRY data.
+
+## v18 (Nov 14, 2026)
+- Careful reading: a failed title is retried up to 3 times, at full speed, then 9 MB/s, then 6 MB/s.
+  - Slow reading sets MakeMKV `speed_<drive>` and `io_ErrorRetryCount = "16"`, and calls CDROM_SELECT_SPEED. Everything is restored after the title.
+- A disc that fails is remembered in `data/careful-discs.txt` and read slowly from the start next time.
+- New setting, Reading: Full speed / Always slow (`readspeed auto|careful`).
+- `(Extended)` / `(Director's Cut)` in a disc name becomes a Plex edition tag, and the year is looked up without it.
+- Join and converter progress is read from the size of the output file.
+
+## v17 (Nov 13, 2026)
+- Two-disc movies switch: disc 1 is held (`data/twodisc.json`), disc 2 is joined to it with mkvmerge append, checked, and filed as `Name (Year) {edition-...}.mkv`.
+- "File it on its own" (`twodisc-release`). A track mismatch refuses the join and keeps both halves.
+
+## v16 (Nov 12, 2026)
+- "Apple TV version" of 4K Dolby Vision profile 7 movies (`dv-convert`): dovi_tool converts DV 7 to 8.1, mkvmerge rebuilds the file, and the result is checked against the original.
+
+## v15 (Nov 12, 2026)
+- New page design: graphite and amber, Archivo type, Phosphor icons, a spinning disc that fills as it rips, a "Ripped lately" shelf, settings behind the gear, the PIN asked in the page, and a second tap instead of pop-up confirmations.
+- Duplicates tab for Home Stuff (`/api/dupes`, `dupes-*` commands). Extras move to `_Duplicates` with a put-back list.
+
+## v14 (Nov 12, 2026)
+- Movies filed as `Name (Year)` with the year from Wikipedia.
+- Home-recorded DVDs reported as DVD-ROM are spotted by having no CSS. Non-English disc labels are kept.
+- "Stop & eject" button. A stuck-read watchdog. Bad spots are tried twice, then skipped.
+- "Move to Home Stuff" in History.
+
+## v13 (Nov 11–12, 2026)
+- Family discs go to Home Stuff: DVD±R/RW, Video CD, DVD-recorder discs, data discs and music CDs (FLAC, MusicBrainz).
+
+## v1–v12 (Nov 2026)
+- The first versions ran on the Windows PC. From Nov 11 it moved into Docker on the NAS.
