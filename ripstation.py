@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.13.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.13.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5765,19 +5765,46 @@ def image_type(data):
     return None
 
 
+COVER_WIDTH = 480                   # the covers come as 1-2 MB pictures; kept as a small JPEG so the page loads fast on a phone
+
+
+def shrink_cover(p):
+    """Makes a big cover a 480-pixel-wide JPEG with ffmpeg. Leaves it as it is if ffmpeg isn't there or fails."""
+    exe = shutil.which('ffmpeg')
+    if not exe or os.path.getsize(p) <= 250 * 1024:
+        return
+    out = p + '.small.jpg'
+    try:
+        subprocess.run([exe, '-v', 'error', '-y', '-i', p, '-vf', 'scale=%d:-2' % COVER_WIDTH, '-q:v', '3', '-frames:v', '1', out],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        with open(out, 'rb') as f:
+            ok = image_type(f.read(16)) == 'image/jpeg'
+        if ok and os.path.getsize(out) > 2000:
+            os.replace(out, p)
+    except Exception:
+        pass
+    finally:
+        try:
+            os.remove(out)
+        except Exception:
+            pass
+
+
 def season_cover_file(season):
     """The DVD cover of a Pokémon season set, fetched once and kept in data/posters. (path, type) or None."""
     if season not in POKEMON_SETS:
         return None
     p = os.path.join(POSTERS, 'pokemon-season-%02d.img' % season)
-    try:
-        with open(p, 'rb') as f:
-            data = f.read(16)
-        if image_type(data):
-            return p, image_type(data)
-    except Exception:
-        pass
     with COVER_LOCK:
+        try:
+            if os.path.getsize(p) > 250 * 1024:    # fetched by 24.13.0 at full size
+                shrink_cover(p)
+            with open(p, 'rb') as f:
+                data = f.read(16)
+            if image_type(data):
+                return p, image_type(data)
+        except Exception:
+            pass
         if time.time() - COVER_FAIL.get(season, 0) < 3600:
             return None
         try:
@@ -5792,7 +5819,9 @@ def season_cover_file(season):
             with open(tmp, 'wb') as f:
                 f.write(data)
             os.replace(tmp, p)
-            return p, kind
+            shrink_cover(p)
+            with open(p, 'rb') as f:
+                return p, image_type(f.read(16))
         except Exception as e:
             COVER_FAIL[season] = time.time()
             add_event('debug', 'Could not fetch the DVD cover of Pokémon season %d: %s' % (season, e), 'app')
@@ -5851,9 +5880,13 @@ def season_episodes(show_dir):
     return out
 
 
-def pokemon_seasons(show_dir, history):
-    """The 25 Pokémon seasons: discs ripped out of the set's discs, and episodes on the NAS."""
-    eps = season_episodes(show_dir) if show_dir else {}
+def pokemon_seasons(show_dirs, history):
+    """The 25 Pokémon seasons: discs ripped out of the set's discs, and episodes on the NAS.
+    Every Pokémon folder counts ('Pokemon' and an accented 'Pokémon' left from before 24.12.2 are one show)."""
+    eps = {}
+    for d in show_dirs or []:
+        for n, got in season_episodes(d).items():
+            eps.setdefault(n, set()).update(got)
     filed = filed_discs(history)
     out = []
     for n in sorted(POKEMON_SETS):
@@ -5903,7 +5936,7 @@ def tv_library(force=False):
             names = sorted(os.listdir(TV), key=lambda s: fold(s))
         except Exception:
             names = []
-        poke_done = False
+        poke_dirs = []
         for n in names:
             full = os.path.join(TV, n)
             if n.startswith(('.', '@', '#')) or not os.path.isdir(full):
@@ -5911,8 +5944,7 @@ def tv_library(force=False):
             key = _show_key(n)
             title = re.sub(r'\s*\(\d{4}\)$', '', n).strip()
             if key == 'pokemon':
-                poke_done = True
-                shows.append({'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(full, history)})
+                poke_dirs.append(full)
                 continue
             eps = season_episodes(full)
             if not any(eps.values()):
@@ -5921,8 +5953,8 @@ def tv_library(force=False):
             seasons = [{'season': s, 'title': (SEASON_TITLES.get(key) or {}).get(s), 'have': len(eps[s]),
                         'poster': posters.get(s) or (jf.get(key) or {}).get('poster')} for s in sorted(eps) if eps[s]]
             shows.append({'name': title, 'pokemon': False, 'seasons': seasons})
-        if not poke_done:                            # nothing ripped yet: still show the sets to rip
-            shows.insert(0, {'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(None, history)})
+        # one Pokémon show, also before anything is ripped (the sets still to rip)
+        shows.insert(0, {'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(poke_dirs, history)})
         shows.sort(key=lambda s: (not s['pokemon'], fold(s['name'])))
         data = {'shows': shows}
         TVLIB.update(t=time.time(), data=data)

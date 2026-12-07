@@ -11,6 +11,13 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.13.1] - 2026-12-07
+
+### Fixed
+- **Pokémon shows up once in TV Shows.** The empty "Pokémon" folder (with the accent) left from before 24.12.2 made the library show all 25 seasons a second time. Every Pokémon folder now counts as the same show.
+- **The season on the drive gets its "Ripping" tag.** It didn't show in 24.13.0.
+- **The box covers load much faster.** They come as 1-2 MB pictures each. Rip Station now keeps them as small pictures, which is about 25 MB less for a phone to load.
+
 ## [24.13.0] - 2026-12-07
 
 ### Added

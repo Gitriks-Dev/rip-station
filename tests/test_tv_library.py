@@ -22,6 +22,7 @@ for e in range(1, 17):                                   # Battle Dimension: dis
     touch('Pokemon', 'Season 11', 'Pokemon - S11E%02d - 480p DVD.mkv' % e)
 for e in range(1, 27, 2):                                # Battle Frontier: 26 episodes in two-episode files, no history
     touch('Pokemon', 'Season 09', 'Pokemon - S09E%02d-E%02d - 480p DVD.mkv' % (e, e + 1))
+touch('Pokémon', 'Season 16', 'Pokémon - S16E01 - 480p DVD.mkv')  # an accented folder left from before 24.12.2
 touch('Avatar The Last Airbender (2005)', 'Season 01', 'Avatar The Last Airbender - S01E01.mkv')
 touch('Avatar The Last Airbender (2005)', 'Season 01', 'Avatar The Last Airbender - S01E02.mkv')
 touch('Avatar The Last Airbender (2005)', 'extras.txt')
@@ -60,6 +61,7 @@ lib = rs.tv_library(force=True)
 names = [s['name'] for s in lib['shows']]
 check('shows: Pokémon first, empty shows left out', names, ['Pokémon', 'Avatar The Last Airbender'])
 poke = {x['season']: x for x in lib['shows'][0]['seasons']}
+check('Pokemon and Pokémon folders are one show, episodes from both', poke[16]['have'], 1)
 check('all 25 seasons', sorted(poke), list(range(1, 26)))
 check('season 2: 3 of 3 discs (disc 2 filed twice counts once)', (poke[2]['ripped'], poke[2]['discs']), (3, 3))
 check('season 2: 34 of 34 episodes (two versions count once)', (poke[2]['have'], poke[2]['episodes']), (34, 34))
@@ -112,6 +114,22 @@ rs.urllib.request.urlopen = broken
 check('fetch fails: no cover', rs.season_cover_file(5), None)
 rs.season_cover_file(5)
 check('after a failure, not asked again right away', len(asked), 2)
+
+# a big cover is kept as a small JPEG (needs ffmpeg)
+import shutil, subprocess  # noqa: E402
+if shutil.which('ffmpeg'):
+    big = os.path.join(data, 'big.png')
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'nullsrc=s=1100x1550,geq=random(1)*255:128:128', '-frames:v', '1', big], check=True)
+    rs.urllib.request.urlopen = lambda req, timeout=None: Resp(open(big, 'rb').read())
+    before = os.path.getsize(big)
+    got = rs.season_cover_file(20)
+    check('big cover made a JPEG', got and got[1], 'image/jpeg')
+    check('and much smaller', os.path.getsize(got[0]) < before / 3, True)
+    shutil.copy(big, os.path.join(data, 'posters', 'pokemon-season-21.img'))   # one 24.13.0 kept at full size
+    got = rs.season_cover_file(21)
+    check('a cover kept at full size is shrunk too', (got[1], os.path.getsize(got[0]) < before / 3), ('image/jpeg', True))
+else:
+    print('skip shrinking (no ffmpeg)')
 
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)

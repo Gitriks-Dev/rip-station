@@ -1269,7 +1269,7 @@ function seasonCase(x,poke,now){
 }
 function renderTv(){
   if(!TVL){ html($('libBody'),'<p class="none">Loading the TV shows…</p>'); tx('libN',''); return }
-  const d=S&&S.disc, now=d&&d.pokemon&&d.season?+d.season:null;
+  const d=S&&S.rip&&S.rip.disc, now=d&&d.pokemon&&d.season?+d.season:null;
   const shows=TVL.shows||[];
   tx('libN',shows.length?plural(shows.length,'show'):'');
   html($('libBody'),shows.map(sh=>{
