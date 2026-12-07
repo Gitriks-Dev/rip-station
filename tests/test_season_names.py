@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Season names in Jellyfin: 'Season 11 - Diamond & Pearl: Battle Dimension' for Pokémon, Avatar and Korra, locked so a
+"""Season names in Jellyfin: 'Season 11 - Diamond & Pearl: Battle Dimension' for Pokémon, 'Book One: Water' for Avatar and Korra, locked so a
 refresh keeps them; seasons named by hand and other shows are left alone. Runs against a small fake Jellyfin server.
 Run: python3 tests/test_season_names.py"""
 import json, os, sys, tempfile, threading
@@ -75,8 +75,8 @@ def check(label, got, want):
 
 check('Pokémon, spelled out', rs.season_title('Pokémon', 11), 'Season 11 - Diamond & Pearl: Battle Dimension')
 check('folder name without accent', rs.season_title('Pokemon', 15), 'Season 15 - Black & White: Rival Destinies')
-check('Avatar with the year on the folder', rs.season_title('Avatar The Last Airbender (2005)', 3), 'Season 3 - Book Three: Fire')
-check('Korra', rs.season_title('The Legend of Korra', 2), 'Season 2 - Book Two: Spirits')
+check('Avatar with the year on the folder', rs.season_title('Avatar The Last Airbender (2005)', 3), 'Book Three: Fire')
+check('Korra', rs.season_title('The Legend of Korra', 2), 'Book Two: Spirits')
 check('Horizons is its own show', rs.season_title('Pokémon Horizons', 1), None)
 check('unknown season', rs.season_title('Pokémon', 99), None)
 check('no abbreviations anywhere', [t for ts in rs.SEASON_TITLES.values() for t in ts.values()
@@ -86,7 +86,7 @@ check('not connected: nothing done', rs.jf_name_seasons(), 0)
 rs.jf_save({'token': 'T'})
 check('renamed', rs.jf_name_seasons(), 3)
 check('names, lock added, other fields kept', sorted(posts), [
-    ('av1', 'Season 1 - Book One: Water', ['Overview', 'Name'], 'keep me'),
+    ('av1', 'Book One: Water', ['Overview', 'Name'], 'keep me'),
     ('pk11', 'Season 11 - Diamond & Pearl: Battle Dimension', ['Name'], 'keep me'),
     ('pk2', 'Season 2 - Adventures in the Orange Islands', ['Name'], 'keep me')])
 check('named by hand: left alone', ITEMS['pk12']['Name'], 'My DP 3')

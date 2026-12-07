@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.12.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.12.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5513,7 +5513,8 @@ def jf_refresh():
     return False
 
 
-# How Jellyfin shows each season of these shows: its number and its full name, nothing shortened.
+# How Jellyfin shows each season of these shows, nothing shortened. Pokémon: 'Season 11 - Diamond & Pearl: Battle Dimension'.
+# Avatar and Korra name their seasons as books, so those show the book alone ('Book One: Water').
 # Only the name changes: the season number, the episodes and their versions stay as they are.
 SEASON_TITLES = {'pokemon': {
     1: 'Indigo League', 2: 'Adventures in the Orange Islands', 3: 'The Johto Journeys', 4: 'Johto League Champions',
@@ -5527,15 +5528,21 @@ SEASON_TITLES = {'pokemon': {
     'thelegendofkorra': {1: 'Book One: Air', 2: 'Book Two: Spirits', 3: 'Book Three: Change', 4: 'Book Four: Balance'}}
 
 
+SEASON_TITLE_ONLY = {'avatarthelastairbender', 'thelegendofkorra'}
+
+
 def _show_key(name):
     """'Avatar: The Last Airbender', 'Avatar The Last Airbender (2005)' -> 'avatarthelastairbender'."""
     return fold(re.sub(r'\(\d{4}\)\s*$', '', (name or '').strip()))
 
 
 def season_title(show, num):
-    """'Season 11 - Diamond & Pearl: Battle Dimension' for a show with known season names, else None."""
-    titles = SEASON_TITLES.get(_show_key(show)) or {}
-    return 'Season %d - %s' % (num, titles[num]) if num in titles else None
+    """'Season 11 - Diamond & Pearl: Battle Dimension' (or 'Book One: Water') for a show with known season names, else None."""
+    key = _show_key(show)
+    titles = SEASON_TITLES.get(key) or {}
+    if num not in titles:
+        return None
+    return titles[num] if key in SEASON_TITLE_ONLY else 'Season %d - %s' % (num, titles[num])
 
 
 def jf_name_seasons():

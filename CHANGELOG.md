@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.12.1] - 2026-12-07
+
+### Changed
+- **Avatar and Korra seasons show just the book's name**, like "Book One: Water" or "Book Two: Spirits", without "Season 1 -" in front. Pokémon keeps "Season 9 - Battle Frontier".
+
 ## [24.12.0] - 2026-12-07
 
 ### Added
