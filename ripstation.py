@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.12.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.13.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5595,7 +5595,7 @@ def after_filed():
         threading.Thread(target=jf_refresh, daemon=True, name='jellyfin-scan').start()
         name_seasons_later()
     for delay in (5, 90, 300):                      # the library on the page: now (folder list), then once Jellyfin has it
-        tm = threading.Timer(delay, lambda: LIB.update(t=0))
+        tm = threading.Timer(delay, lambda: (LIB.update(t=0), TVLIB.update(t=0)))
         tm.daemon = True                             # never keeps Rip Station (or a test) from closing
         tm.start()
 
@@ -5713,6 +5713,220 @@ def lib_poster_file(item_id):
         return p
     except Exception:
         return None
+
+
+# ---------------- the TV Shows side of the Ripping Library ----------------
+# Pokémon shows all 25 seasons as the VIZ Media 'Complete Collection' DVD sets, each with its own box cover and how
+# many of its discs are ripped. Discs, episodes and covers from Bulbapedia's Complete Collection list (checked Dec 7,
+# 2026; the rips so far match it: Orange Islands 3 discs/34 episodes, Johto League Champions 6/52, Advanced Battle 6/52,
+# Battle Dimension 7/52, Rival Destinies 6/49). The covers are fetched once from Bulbagarden Archives and kept in
+# data/posters; they are never stored in the repo.
+POKEMON_SETS = {   # season: (discs, episodes, Bulbagarden Archives path of the DVD cover)
+    1: (9, 78, 'b/b7/Indigo_League_Region_1_The_Complete_Collection.png'),
+    2: (3, 34, 'c/c9/Adventures_in_the_Orange_Islands_Region_1_The_Complete_Collection.png'),
+    3: (4, 41, 'd/d0/The_Johto_Journeys_Region_1_The_Complete_Collection.png'),
+    4: (6, 52, '0/03/Johto_League_Champions_Region_1_The_Complete_Collection.png'),
+    5: (7, 64, '7/71/Master_Quest_Region_1_The_Complete_Collection.png'),
+    6: (5, 40, 'd/d2/Pok%C3%A9mon_Advanced_Region_1_The_Complete_Collection.png'),
+    7: (6, 52, '2/2c/Pok%C3%A9mon_Advanced_Challenge_Region_1_The_Complete_Collection.png'),
+    8: (6, 52, 'c/c7/Pok%C3%A9mon_Advanced_Battle_Region_1_The_Complete_Collection.png'),
+    9: (6, 47, 'b/b5/Pok%C3%A9mon_Battle_Frontier_Region_1_The_Complete_Collection.png'),
+    10: (7, 51, '2/25/Pok%C3%A9mon_the_Series_Diamond_and_Pearl_The_Complete_Season_DVD.png'),
+    11: (7, 52, '6/60/Pok%C3%A9mon_the_Series_DP_Battle_Dimension_The_Complete_Season_DVD.png'),
+    12: (7, 52, '9/95/Pok%C3%A9mon_the_Series_DP_Galactic_Battles_The_Complete_Season_DVD.png'),
+    13: (4, 34, '7/79/Pok%C3%A9mon_the_Series_DP_Sinnoh_League_Victors_The_Complete_Season_DVD.png'),
+    14: (8, 48, 'd/d4/Pok%C3%A9mon_the_Series_Black_and_White_The_Complete_Season_DVD.png'),
+    15: (6, 49, '0/01/Pok%C3%A9mon_BW_Rival_Destinies_The_Complete_Season.jpg'),
+    16: (6, 45, 'a/a5/Adventures_in_Unova_Complete_Set_DVD.jpg'),
+    17: (6, 48, '6/62/Pokemon_XY_the_Complete_season.jpg'),
+    18: (6, 45, 'c/c9/Pok%C3%A9mon_XY_Kalos_Quest_Complete_Season.jpg'),
+    19: (6, 48, '3/3b/Pok%C3%A9mon_XYZ_Complete_Season.jpg'),
+    20: (6, 43, '1/12/Pok%C3%A9mon_the_Series_Sun_and_Moon_Region_1_The_Complete_Collection.png'),
+    21: (6, 48, '1/19/Pok%C3%A9mon_the_Series_Sun_and_Moon_Ultra_Adventures_The_Complete_Collection_DVD.png'),
+    22: (6, 54, 'd/d0/Pokemon_SM_Ultra_Legends_Complete_DVD.jpg'),
+    23: (6, 48, 'a/a4/Pok%C3%A9mon_Journeys_Complete_Season.jpg'),
+    24: (5, 42, '4/4a/Pok%C3%A9mon_Master_Journeys_Complete_Season.jpg'),
+    25: (6, 54, '0/07/Pokemon_ultimate_journeys_the_Complete_season.png')}
+COVER_BASE = 'https://archives.bulbagarden.net/media/upload/'
+COVER_FAIL = {}                     # season -> when fetching its cover last failed (tried again after an hour)
+COVER_LOCK = threading.Lock()
+FILED_RE = re.compile(r'^(.*) season (\d+): added episodes (\d+)-(\d+)')
+TVLIB = {'t': 0, 'data': None}
+TVLIB_LOCK = threading.Lock()
+
+
+def image_type(data):
+    if data[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+def season_cover_file(season):
+    """The DVD cover of a Pokémon season set, fetched once and kept in data/posters. (path, type) or None."""
+    if season not in POKEMON_SETS:
+        return None
+    p = os.path.join(POSTERS, 'pokemon-season-%02d.img' % season)
+    try:
+        with open(p, 'rb') as f:
+            data = f.read(16)
+        if image_type(data):
+            return p, image_type(data)
+    except Exception:
+        pass
+    with COVER_LOCK:
+        if time.time() - COVER_FAIL.get(season, 0) < 3600:
+            return None
+        try:
+            req = urllib.request.Request(COVER_BASE + POKEMON_SETS[season][2], headers={'User-Agent': UA})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read()
+            kind = image_type(data)
+            if not kind or len(data) < 2000:
+                raise ValueError('not a picture (%d bytes)' % len(data))
+            os.makedirs(POSTERS, exist_ok=True)
+            tmp = p + '.tmp%d' % threading.get_ident()
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, p)
+            return p, kind
+        except Exception as e:
+            COVER_FAIL[season] = time.time()
+            add_event('debug', 'Could not fetch the DVD cover of Pokémon season %d: %s' % (season, e), 'app')
+            return None
+
+
+def read_all_history():
+    out = []
+    try:
+        with open(HISTORY_FILE, encoding='utf-8') as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
+def filed_discs(history):
+    """{(show key, season): set of disc numbers} for every season disc filed, from the whole history.
+    A disc filed twice counts once; a disc without a number on its label counts by its first episode."""
+    out = {}
+    for row in history:
+        if row.get('kind') != 'copy':
+            continue
+        m = FILED_RE.match(str(row.get('text') or ''))
+        if not m:
+            continue
+        disc = parse_label(str(row.get('label') or '')).get('disc')
+        out.setdefault((_show_key(m.group(1)), int(m.group(2))), set()).add(disc if disc else 'e%s' % m.group(3))
+    return out
+
+
+def season_episodes(show_dir):
+    """{season: set of episode numbers} from the files in a show's folder (both versions of an episode count once)."""
+    out = {}
+    try:
+        names = os.listdir(show_dir)
+    except Exception:
+        return out
+    for n in names:
+        m = re.match(r'(?i)^season\s*(\d+)$', n)
+        sd = os.path.join(show_dir, n)
+        if not m or not os.path.isdir(sd):
+            continue
+        eps = out.setdefault(int(m.group(1)), set())
+        for f in os.listdir(sd):
+            if not f.lower().endswith(('.mkv', '.mp4', '.m4v', '.avi')):
+                continue
+            e = EP_CODE_RE.search(f)
+            if e:
+                a = int(e.group(2))
+                eps.update(range(a, max(a, int(e.group(3) or a)) + 1))
+    return out
+
+
+def pokemon_seasons(show_dir, history):
+    """The 25 Pokémon seasons: discs ripped out of the set's discs, and episodes on the NAS."""
+    eps = season_episodes(show_dir) if show_dir else {}
+    filed = filed_discs(history)
+    out = []
+    for n in sorted(POKEMON_SETS):
+        total, ep_total = POKEMON_SETS[n][:2]
+        have = len([e for e in eps.get(n, ()) if e <= ep_total])
+        recorded = len(filed.get(('pokemon', n), ()))
+        # Discs ripped before the history was kept, or filed by hand: estimated from the episodes on the NAS.
+        guess = total if have >= ep_total else int(round(have * total / float(ep_total)))
+        out.append({'season': n, 'title': SEASON_TITLES['pokemon'][n], 'discs': total, 'ripped': min(total, max(recorded, guess)),
+                    'episodes': ep_total, 'have': have, 'cover': '/seasoncover/pokemon/%d' % n})
+    return out
+
+
+def jf_season_posters():
+    """{show key: {season number: poster url}} from Jellyfin, for shows other than Pokémon. {} if not connected."""
+    tok = jf_conf().get('token')
+    out = {}
+    if not tok:
+        return out
+    try:
+        uid = urllib.parse.quote(jf_user_id() or '')
+        series = jf_req('/Items?userId=%s&IncludeItemTypes=Series&Recursive=true&Fields=Path&Limit=2000' % uid, token=tok, timeout=30)
+        for sr in series.get('Items') or []:
+            folder = os.path.basename((sr.get('Path') or '').rstrip('/\\'))
+            seasons = {}
+            for se in jf_req('/Shows/%s/Seasons?userId=%s' % (sr['Id'], uid), token=tok, timeout=30).get('Items') or []:
+                if se.get('IndexNumber') is not None and (se.get('ImageTags') or {}).get('Primary') and re.match(r'^[0-9a-f]{32}$', se.get('Id') or ''):
+                    seasons[se['IndexNumber']] = '/libposter/%s.jpg' % se['Id']
+            show = {'poster': '/libposter/%s.jpg' % sr['Id'] if (sr.get('ImageTags') or {}).get('Primary') and re.match(r'^[0-9a-f]{32}$', sr.get('Id') or '') else None,
+                    'seasons': seasons}
+            for k in {_show_key(folder), _show_key(sr.get('Name'))} - {''}:
+                out[k] = show
+    except Exception as e:
+        add_event('debug', 'Could not read the season posters from Jellyfin: %s' % e, 'app')
+    return out
+
+
+def tv_library(force=False):
+    """Every show in TV Shows with its seasons. Pokémon: all 25 season sets with discs ripped; others: the seasons on the NAS."""
+    with TVLIB_LOCK:
+        if not force and TVLIB['data'] is not None and time.time() - TVLIB['t'] < LIB_TTL:
+            return TVLIB['data']
+        jf = jf_season_posters()
+        history = read_all_history()
+        shows = []
+        try:
+            names = sorted(os.listdir(TV), key=lambda s: fold(s))
+        except Exception:
+            names = []
+        poke_done = False
+        for n in names:
+            full = os.path.join(TV, n)
+            if n.startswith(('.', '@', '#')) or not os.path.isdir(full):
+                continue
+            key = _show_key(n)
+            title = re.sub(r'\s*\(\d{4}\)$', '', n).strip()
+            if key == 'pokemon':
+                poke_done = True
+                shows.append({'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(full, history)})
+                continue
+            eps = season_episodes(full)
+            if not any(eps.values()):
+                continue
+            posters = (jf.get(key) or {}).get('seasons') or {}
+            seasons = [{'season': s, 'title': (SEASON_TITLES.get(key) or {}).get(s), 'have': len(eps[s]),
+                        'poster': posters.get(s) or (jf.get(key) or {}).get('poster')} for s in sorted(eps) if eps[s]]
+            shows.append({'name': title, 'pokemon': False, 'seasons': seasons})
+        if not poke_done:                            # nothing ripped yet: still show the sets to rip
+            shows.insert(0, {'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(None, history)})
+        shows.sort(key=lambda s: (not s['pokemon'], fold(s['name'])))
+        data = {'shows': shows}
+        TVLIB.update(t=time.time(), data=data)
+        return data
 
 
 # ---------------- Pokémon Queue: DVD episodes upscaled to 1080p on the gaming PC ----------------
@@ -6327,6 +6541,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, json.dumps(dup_public()))
             elif path == '/api/library':
                 self.send(200, json.dumps(library()))
+            elif path == '/api/tvlibrary':
+                self.send(200, json.dumps(tv_library()))
+            elif path.startswith('/seasoncover/pokemon/'):
+                m = re.match(r'^/seasoncover/pokemon/(\d{1,2})$', path)
+                found = season_cover_file(int(m.group(1))) if m else None
+                if not found:
+                    return self.send(404, 'not found', 'text/plain')
+                with open(found[0], 'rb') as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', found[1])
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'max-age=604800')
+                self.end_headers()
+                self.wfile.write(data)
             elif path == '/api/movie-search':
                 q = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get('q') or [''])[0]
                 self.send(200, json.dumps(movie_search(q)))

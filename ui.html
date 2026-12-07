@@ -317,7 +317,29 @@ body{zoom:var(--z,1)}
 .case .snd .lg-dtshd{--lh:23px}
 .case b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13.5px;font-weight:620;margin-top:11px}
 .case small{color:var(--dim);font-size:12.5px;display:block;margin-top:1px}
-@media (max-width:620px){.cases{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:20px 14px} .lib{top:64px}}
+/* TV Shows: every season of a show, and for Pokémon each DVD set with how many of its discs are ripped */
+.libtabs{flex:none;width:auto}
+.libtabs button{padding:0 14px}
+.tvshow{margin:4px 0 40px}
+.tvshow h3{display:flex;align-items:center;gap:10px;margin:0 0 4px;font-size:19px;font-weight:750;letter-spacing:-.005em}
+.tvshow h3 .pball{width:20px;height:20px}
+.tvshow .sum{color:var(--dim);font-size:13.5px;margin:0 0 18px}
+.tvshow .sum b{color:var(--text);font-weight:650}
+.seasons .case .cv{aspect-ratio:5/7}
+.seasons .case.todo .cv img{filter:grayscale(1) brightness(.55);opacity:.75}
+.seasons .case.todo:hover .cv img{filter:grayscale(.4) brightness(.8);opacity:1}
+.seasons .case .cv .tag{position:absolute;z-index:1;top:7px;right:7px;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;background:color-mix(in srgb,var(--bg) 80%,transparent);color:var(--text);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.seasons .case .cv .tag.full{background:var(--ok);color:#fff}
+.seasons .case .cv .tag svg.ic{width:12px;height:12px;display:block;margin:2px -2px}
+.seasons .case .cv .tag.now{background:var(--amber);color:#000}
+.seasons .case small.arc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.6em;line-height:1.3}
+.dbar{height:4px;border-radius:4px;background:color-mix(in srgb,var(--text) 12%,transparent);margin-top:8px;overflow:hidden}
+.dbar>i{display:block;height:100%;border-radius:inherit;background:var(--amber)}
+.dbar.full>i{background:var(--ok)}
+.seasons .case small.dn{margin-top:5px;font-variant-numeric:tabular-nums}
+.seasons .case small.dn.full{color:var(--ok)}
+.seasons .case small.dn.now{color:var(--amber-text)}
+@media (max-width:620px){.libhead{flex-wrap:wrap;row-gap:10px} .libtabs{order:5} .cases{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:20px 14px} .lib{top:64px}}
 
 /* ---- the drawer: activity, history, duplicates ---- */
 .railscrim{position:fixed;inset:0;z-index:39;background:rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .4s ease}
@@ -542,7 +564,7 @@ dialog .acts{justify-content:flex-end;margin-top:16px}
 
 <div class="railscrim" id="railScrim"></div>
 <section class="lib" id="lib" aria-label="Ripping Library">
-  <header class="libhead"><h2>Ripping Library</h2><span id="libN"></span><span class="grow"></span><button class="btn quiet icon" id="libX" title="Close" aria-label="Close"></button></header>
+  <header class="libhead"><h2>Ripping Library</h2><div class="seg libtabs" id="libTabs" role="group" aria-label="Show"><button data-lt="movies" aria-pressed="true">Movies</button><button data-lt="tv" aria-pressed="false">TV Shows</button></div><span id="libN"></span><span class="grow"></span><button class="btn quiet icon" id="libX" title="Close" aria-label="Close"></button></header>
   <div class="libbody" id="libBody"></div>
 </section>
 <section class="lib" id="ups" aria-label="Upscaler">
@@ -1228,7 +1250,42 @@ function soundHTML(snd){
   if(!snd||!snd.length) return '';
   return '<div class="snd">'+snd.map(a=>'<span>'+logo(a.f,SOUND[a.f])+(a.ch?esc(a.ch):'')+'</span>').join('')+'</div>';
 }
+let LIBTAB=localStorage.getItem('rs-libtab')==='tv'?'tv':'movies', TVL=null;
+async function pollTv(){ try{ const r=await fetch('/api/tvlibrary',{cache:'no-store'}); if(r.ok){ TVL=await r.json(); if(S) renderShelf() } }catch(e){} }
+document.querySelectorAll('#libTabs button').forEach(b=>b.onclick=()=>{ LIBTAB=b.dataset.lt; try{ localStorage.setItem('rs-libtab',LIBTAB) }catch(e){} if(LIBTAB==='tv') pollTv(); else pollLib(); renderShelf(); $('libBody').scrollTop=0 });
+function seasonCase(x,poke,now){
+  const name='Season '+x.season, img=poke?x.cover:x.poster;
+  let tag='',line='',cls='';
+  if(poke){
+    const full=x.ripped>=x.discs, ripping=now===x.season;
+    cls=x.ripped||ripping?'':' todo';
+    tag=ripping?'<span class="tag now">Ripping</span>':full?'<span class="tag full">'+ic('check')+'</span>':x.ripped?'<span class="tag">'+x.ripped+'/'+x.discs+'</span>':'';
+    line='<div class="dbar'+(full?' full':'')+'"><i style="width:'+Math.round(100*x.ripped/x.discs)+'%"></i></div>'
+      +'<small class="dn'+(ripping?' now':full?' full':'')+'">'+(full?'All '+x.discs+' discs ripped':x.ripped?x.ripped+' of '+x.discs+' discs ripped':'Not ripped yet · '+x.discs+' discs')+'</small>';
+  }else line='<small>'+plural(x.have,'episode')+'</small>';
+  const tip=name+(x.title?' – '+x.title:'')+(poke?' · '+x.ripped+' of '+x.discs+' discs, '+x.have+' of '+x.episodes+' episodes on the NAS':'');
+  return '<div class="case'+cls+'" tabindex="0" title="'+esc(tip)+'"><div class="cv'+(img?'':' paper')+'">'+(img?'<img alt="" loading="lazy" src="'+esc(img)+'" onerror="this.parentNode.classList.add(\'paper\');this.outerHTML=ic(\'television\')">':ic('television'))+tag+'</div>'
+    +'<b>'+esc(name)+'</b>'+(x.title?'<small class="arc" dir="auto">'+esc(x.title)+'</small>':'')+line+'</div>';
+}
+function renderTv(){
+  if(!TVL){ html($('libBody'),'<p class="none">Loading the TV shows…</p>'); tx('libN',''); return }
+  const d=S&&S.disc, now=d&&d.pokemon&&d.season?+d.season:null;
+  const shows=TVL.shows||[];
+  tx('libN',shows.length?plural(shows.length,'show'):'');
+  html($('libBody'),shows.map(sh=>{
+    let sum;
+    if(sh.pokemon){
+      const all=sh.seasons.reduce((a,x)=>a+x.discs,0), got=sh.seasons.reduce((a,x)=>a+x.ripped,0),
+        done=sh.seasons.filter(x=>x.ripped>=x.discs).length, started=sh.seasons.filter(x=>x.ripped&&x.ripped<x.discs).length;
+      sum='<b>'+got+' of '+all+' discs</b> ripped · '+done+' of '+sh.seasons.length+' seasons complete'+(started?', '+started+' started':'');
+    }else sum=plural(sh.seasons.length,'season')+' · '+plural(sh.seasons.reduce((a,x)=>a+x.have,0),'episode');
+    return '<section class="tvshow"><h3 dir="auto">'+(sh.pokemon&&HAS('pokeball')?'<i class="pball" aria-hidden="true"></i>':'')+esc(sh.name)+'</h3><p class="sum">'+sum+'</p>'
+      +'<div class="cases seasons">'+sh.seasons.map(x=>seasonCase(x,sh.pokemon,now)).join('')+'</div></section>';
+  }).join('')||'<p class="none">No TV shows yet. They show up here once a season disc has been ripped and filed.</p>');
+}
 function renderShelf(){
+  document.querySelectorAll('#libTabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.lt===LIBTAB));
+  if(LIBTAB==='tv') return renderTv();
   const items=LIB&&LIB.items&&LIB.items.length?LIB.items:recentCases();
   tx('libN',items.length?plural(items.length,'movie'):'');
   html($('libBody'),items.length?'<div class="cases">'+items.map(x=>'<div class="case" tabindex="0" title="'+esc(x.name)+(x.year?' ('+x.year+')':'')+((x.sound||[]).length?' \u00b7 '+x.sound.map(a=>SOUND[a.f]).join(', '):'')+'"><div class="cv'+(x.poster?'':' paper')+'">'+(x.poster?'<img alt="" loading="lazy" src="'+esc(x.poster)+'" onerror="this.parentNode.classList.add(\'paper\');this.outerHTML=ic(\'filmSlate\')">':ic('filmSlate'))+soundHTML(x.sound)+'</div><b dir="auto">'+esc(x.name)+'</b><small>'+(x.year||'')+'</small></div>').join('')+'</div>'
@@ -1238,7 +1295,7 @@ function scrim(){ $('railScrim').classList.toggle('on',$('rail').classList.conta
 function library(open){
   if(open){ drawer(false); if($('ups').classList.contains('open')) upscaler(false) }
   $('lib').classList.toggle('open',open); $('bLib').setAttribute('aria-expanded',open); scrim();
-  if(open){ pollLib(); $('libX').focus({preventScroll:true}) }
+  if(open){ pollLib(); if(LIBTAB==='tv') pollTv(); $('libX').focus({preventScroll:true}) }
   else if(document.activeElement&&$('lib').contains(document.activeElement)) $('bLib').focus({preventScroll:true});
 }
 $('bLib').onclick=()=>library(!$('lib').classList.contains('open'));

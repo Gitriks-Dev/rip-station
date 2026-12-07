@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.13.0] - 2026-12-07
+
+### Added
+- **TV Shows in the Library.** The Library now has two tabs, Movies and TV Shows. TV Shows lists every show on the NAS with its seasons. Pokémon shows all 25 seasons as the DVD sets, each with its own box cover and how many of its discs are ripped ("2 of 7 discs ripped", "All 6 discs ripped"), with a bar under it. Seasons you haven't ripped yet are greyed out and say how many discs they have, and the season in the drive says "Ripping". The top line adds it up, like "36 of 150 discs ripped · 6 of 25 seasons complete". Point at a season to see how many of its episodes are on the NAS.
+- The disc and episode counts are those of the VIZ Complete Collection sets (Indigo League 9 discs and 78 episodes, Orange Islands 3 and 34, and so on). Discs ripped before Rip Station kept its history are worked out from the episodes on the NAS. The box covers are downloaded once and kept on the NAS.
+
 ## [24.12.2] - 2026-12-07
 
 ### Fixed
