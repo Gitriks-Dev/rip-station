@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.10.2] - 2026-12-06
+
+### Fixed
+- **A season disc named like "Pokemon S8 Advanced Battle D1" is a TV show again, not a movie.** The "S8" before the season's name stopped Rip Station from seeing the season, so the disc was ripped as one long movie. Discs named this way are now cut into episodes and filed in that season (the disc that went into Movies was filed as Season 8 episodes with "File it as episodes").
+
 ## [24.10.1] - 2026-12-06
 
 ### Changed

@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.10.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.10.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -341,6 +341,9 @@ def parse_label(label):
     if m:
         disc = int(m.group(1))
     name = re.split(r'(?i)\b(?:season|series|book|volume|vol|dis[ck])\b|\bS\d{1,2}\s*D\d{1,2}\b', l)[0]
+    m = None if season is not None else SN_NAMED_RE.search(l)
+    if m:                                   # 'Pokemon S8 Advanced Battle D1': season 8, disc 1, the season's name between
+        return {'name': clean_name(m.group(1)), 'season': int(m.group(2)), 'disc': int(m.group(3)) if disc is None else disc}
     if season is None:
         named = named_season(l)
         if named:
@@ -348,14 +351,18 @@ def parse_label(label):
     return {'name': clean_name(name), 'season': season, 'disc': disc}
 
 
+# 'Pokemon S8 Advanced Battle D1': S<n>, then words, then D<n> or Disc <n> at the end
+SN_NAMED_RE = re.compile(r"(?i)^(.*?\S)\s+S(\d{1,2})\s+(?:[^\W\d][\w&'-]*\s+)+(?:d|dis[ck])\s*(\d{1,2})\s*$")
+
+
 def get_season(label):
     l = (label or '').replace('_', ' ')
     m = SEASON_RE.search(l)
     if m:
         return to_num(m.group(1))
-    m = re.search(r'(?i)\bS(\d{1,2})\s*D\d{1,2}\b', l)
+    m = re.search(r'(?i)\bS(\d{1,2})\s*D\d{1,2}\b', l) or SN_NAMED_RE.search(l)
     if m:
-        return int(m.group(1))
+        return int(m.group(2) if m.re is SN_NAMED_RE else m.group(1))
     named = named_season(l)
     return named[1] if named else None
 

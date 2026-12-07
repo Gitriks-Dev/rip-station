@@ -36,18 +36,25 @@ for label, want in [
     ('Pokemon Black & White D1', {'name': 'Pokemon', 'season': 14, 'disc': 1}),
     ('Pokemon Sun & Moon D1', {'name': 'Pokemon', 'season': 20, 'disc': 1}),
     ('Pokemon Season 9 Disc 1', {'name': 'Pokemon', 'season': 9, 'disc': 1}),        # numbers still win
+    ('Pokemon S8 Advanced Battle D1', {'name': 'Pokemon', 'season': 8, 'disc': 1}),  # filed as a movie in 24.10.1
+    ('POKEMON_S8_ADVANCED_BATTLE_D2', {'name': 'Pokemon', 'season': 8, 'disc': 2}),
+    ('Pokemon S9 Battle Frontier Disc 3', {'name': 'Pokemon', 'season': 9, 'disc': 3}),
+    ('Star Wars S1 Remastered', {'name': 'Star Wars S1 Remastered', 'season': None, 'disc': None}),  # no disc number: not a season
     ('Pokemon Horizons Season 1 Disc 1', {'name': 'Pokemon Horizons', 'season': 1, 'disc': 1}),
     ('Pokemon The First Movie', {'name': 'Pokemon The First Movie', 'season': None, 'disc': None}),
     ('Johto Champions D1', {'name': 'Johto Champions D1', 'season': None, 'disc': None}),  # no show name: not guessed
 ]:
     check('label %r' % label, rs.parse_label(label), want)
 check('get_season names', rs.get_season('Pokemon Johto Champions D1'), 4)
+check('get_season S8 and a name', rs.get_season('Pokemon S8 Advanced Battle D1'), 8)
 check('a film is no season', rs.get_season('Pokemon The Movie 2000'), None)
 
 # 2. Picking: a named season disc with one long title is a TV show to cut up
 long_t = {'id': 0, 'dur': 10271.0, 'chapters': 33, 'segs': [], 'bytes': 6.7 * 2**30, 'file': ''}
 plan = rs.choose_titles({'name': 'Pokemon Johto Champions D1', 'titles': [long_t]})
 check('Johto disc plan', (plan['type'], plan.get('split')), ('TV show', True))
+plan = rs.choose_titles({'name': 'Pokemon S8 Advanced Battle D1', 'titles': [dict(long_t)]})
+check('Advanced Battle disc plan', (plan['type'], plan.get('split')), ('TV show', True))
 
 # 3. Two discs filed as movies by mistake are filed as season 4 episodes 1-8 and 9-16, in order
 ep = [300, 410, 330, 230]
