@@ -24,6 +24,10 @@ checks = [
     ('Empty Movie', 2001, None),                                            # empty folders don't count
     ('Not There', 1999, None),
 ]
+# Accents: a 'Pokémon' disc belongs in the existing 'Pokemon' show folder (Dec 7, season 16 disc 1)
+os.makedirs(os.path.join(movies, 'Pokemon', 'Season 11'))
+open(os.path.join(movies, 'Pokemon', 'Season 11', 'Pokemon - S11E01.mkv'), 'w').write('x')
+checks += [('Pokémon', None, 'Pokemon'), ('POKÉMON', None, 'Pokemon'), ('Pokemon', None, 'Pokemon')]
 bad = 0
 for name, year, want in checks:
     got = rs.find_folder(movies, name, year)

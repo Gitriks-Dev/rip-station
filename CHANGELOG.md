@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.12.2] - 2026-12-07
+
+### Fixed
+- **A disc labelled "Pokémon" (with the accent) goes into the same show as "Pokemon".** Rip Station dropped the é when looking for the show's folder, so "Pokémon Season 16 Disc 1" would have started a second Pokémon show next to the existing one. Accents now count as the plain letter when matching folders, for every show and movie.
+
 ## [24.12.1] - 2026-12-07
 
 ### Changed

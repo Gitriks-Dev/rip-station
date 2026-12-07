@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.12.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.12.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -434,7 +434,10 @@ def named_season(label):
 
 
 def norm(s):
-    return re.sub(r'[^a-z0-9]', '', re.sub(r'\(\d{4}\)', '', s).lower())
+    """Folder-matching key: lower-case letters and digits, accents removed ('Pokémon' == 'Pokemon'), no (year)."""
+    import unicodedata
+    s = unicodedata.normalize('NFKD', re.sub(r'\(\d{4}\)', '', s or ''))
+    return re.sub(r'[^a-z0-9]', '', ''.join(c for c in s if not unicodedata.combining(c)).lower())
 
 
 def find_folder(root, name, year=None):
