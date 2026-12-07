@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.11.1] - 2026-12-07
+
+### Fixed
+- **VIZ Pokémon DVDs named like "VIZ_OI_Vol3" are filed under Pokémon.** Rip Station read "Vol3" as season 3 of a show called "VIZ OI". It now knows VIZ's codes: IL = Indigo League, OI = Orange Islands, JJ = Johto Journeys, JLC = Johto League Champions, MQ = Master Quest, and "Vol" is the disc number.
+- **A disc whose videos all hold the same number of episodes is cut into episodes too.** "VIZ_OI_Vol3" has four 65-minute videos of 3 episodes each. Rip Station tells these apart from long episodes by the show's episodes already on the NAS: when those are about a third of each video's length, it cuts each video into 3.
+
 ## [24.11.0] - 2026-12-06
 
 ### Added

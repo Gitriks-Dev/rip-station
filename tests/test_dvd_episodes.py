@@ -62,6 +62,24 @@ check('drama episodes stay whole', rs.episode_blocks(drama), None)
 check('one long title is not blocks', rs.episode_blocks({'name': 'Pokemon Season 9 Disc 1', 'titles': [{'id': 0, 'dur': 10140, 'chapters': 33, 'segs': [], 'bytes': 7e9}]}), None)
 check('no season: not blocks', rs.episode_blocks({'name': 'Some Film', 'titles': d2['titles']}), None)
 
+# 'VIZ_OI_Vol3': VIZ's code for Orange Islands disc 3, four videos of 3 episodes each (all the same length)
+check('VIZ label', rs.parse_label('VIZ_OI_Vol3'), {'name': 'Pokemon', 'season': 2, 'disc': 3})
+check('VIZ label season', rs.get_season('VIZ_OI_Vol3'), 2)
+check('other VIZ codes', [rs.parse_label(x)['season'] for x in ('VIZ IL VOL 1', 'VIZ_JJ_Vol2', 'VIZ_JLC_Vol10', 'VIZ_MQ_VOL4')], [1, 3, 4, 5])
+check('not every Viz disc', rs.parse_label('Viz Media Sampler')['season'], None)
+d3 = {'name': 'VIZ_OI_Vol3', 'titles': [{'id': n, 'dur': x, 'chapters': 12, 'segs': ['1-10'], 'bytes': 1.8e9}
+                                         for n, x in enumerate([3923, 3913, 3915, 3920])]}
+real_known = rs.known_episode_secs
+rs.known_episode_secs = lambda show: None
+check('equal videos, no episodes of the show on the NAS yet: not cut', rs.episode_blocks(d3), None)
+rs.known_episode_secs = lambda show: 1311 if show == 'Pokemon' else None
+plan = rs.choose_titles(d3)
+check('equal videos of 3 known-length episodes: all four, cut', ([x['id'] for x in plan['titles']], plan.get('split')), ([0, 1, 2, 3], True))
+check('a drama disc stays whole even with episodes on the NAS',
+      rs.episode_blocks(dict(drama, titles=[dict(x, dur=2640) for x in drama['titles']])), None)
+rs.known_episode_secs = real_known
+check('known length: no show folder', rs.known_episode_secs('Nothing Here'), None)
+
 # each video is cut into its own files (names don't clash)
 import shutil as _sh
 stage = os.path.join(tmp, 'stage')

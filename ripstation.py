@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.11.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.11.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -328,7 +328,24 @@ def clean_name(s):
     return s
 
 
+# Disc labels that use a publisher's short code instead of the show's name. VIZ Media's Pokémon DVDs read
+# 'VIZ_OI_Vol3' (Adventures on the Orange Islands, disc 3); the other codes follow the same pattern.
+VIZ_POKEMON = {'IL': 1, 'OI': 2, 'JJ': 3, 'JLC': 4, 'MQ': 5}
+VIZ_RE = re.compile(r'(?i)^VIZ\s+(%s)\s+VOL\.?\s*(\d{1,2})$' % '|'.join(VIZ_POKEMON))
+
+
+def label_alias(label):
+    """{'name', 'season', 'disc'} for a label written in a publisher's code, or None."""
+    m = VIZ_RE.match(re.sub(r'[_\s]+', ' ', label or '').strip())
+    if m:
+        return {'name': 'Pokemon', 'season': VIZ_POKEMON[m.group(1).upper()], 'disc': int(m.group(2))}
+    return None
+
+
 def parse_label(label):
+    alias = label_alias(label)
+    if alias:
+        return alias
     l = label.replace('_', ' ')
     season = disc = None
     m = SEASON_RE.search(l)
@@ -356,6 +373,9 @@ SN_NAMED_RE = re.compile(r"(?i)^(.*?\S)\s+S(\d{1,2})\s+(?:[^\W\d][\w&'-]*\s+)+(?
 
 
 def get_season(label):
+    alias = label_alias(label)
+    if alias:
+        return alias['season']
     l = (label or '').replace('_', ' ')
     m = SEASON_RE.search(l)
     if m:
@@ -756,7 +776,46 @@ def episode_blocks(disc):
         ks = [round(x['dur'] / unit) for x in t]
         if all(k >= 2 and abs(x['dur'] - k * unit) <= 0.04 * x['dur'] for k, x in zip(ks, t)) and len(set(ks)) > 1:
             return sorted(t, key=lambda x: x['id'])
+    # All the same length ('VIZ_OI_Vol3': four videos of 3 episodes each) looks just like a disc of long episodes,
+    # so it only counts when this show's episodes already on the NAS are a whole fraction of that length.
+    ep = known_episode_secs(parse_label(disc.get('name') or '')['name'])
+    if ep and EP_SPLIT_MIN <= ep <= EP_SPLIT_MAX:
+        ks = [round(x['dur'] / ep) for x in t]
+        if all(k >= 2 and abs(x['dur'] - k * ep) <= 0.08 * x['dur'] for k, x in zip(ks, t)):
+            return sorted(t, key=lambda x: x['id'])
     return None
+
+
+_EP_SECS = {}
+
+
+def known_episode_secs(show):
+    """Typical length in seconds of this show's episodes already in TV Shows (the middle of up to 5 DVD/Blu-ray
+    episode files, upscaled copies left out), or None when there are none."""
+    if not show:
+        return None
+    key = fold(show)
+    if key in _EP_SECS:
+        return _EP_SECS[key]
+    out = None
+    try:
+        folder = find_folder(TV, show)
+        if folder:
+            files = []
+            for root, _dirs, names in os.walk(os.path.join(TV, folder)):
+                files += [os.path.join(root, n) for n in names if n.lower().endswith('.mkv') and 'upscale' not in n.lower()
+                          and re.search(r'(?i)S\d+E\d+', n)]
+            durs = []
+            for f in sorted(files)[:5]:
+                info = video_info(f, 30)
+                if info and info[2]:
+                    durs.append(info[2])
+            if durs:
+                out = sorted(durs)[len(durs) // 2]
+    except Exception:
+        out = None
+    _EP_SECS[key] = out
+    return out
 
 
 def episode_groups(starts, total):
