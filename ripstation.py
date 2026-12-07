@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.10.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.11.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -737,6 +737,28 @@ def one_long_title(disc):
     return sorted(longs, key=lambda x: (-x['dur'], x['id']))[0] if longs else None
 
 
+def episode_blocks(disc):
+    """Titles of a TV season disc that each hold several episodes, or None. 'Pokemon Orange Islands Disc 2' has three
+    videos of 4, 3 and 4 episodes (1:27, 1:05, 1:27): every title is a whole number (2 or more) of episodes of one
+    length, and not all the same number, so they are not simply long episodes. A Play All (the sum of the others) is
+    left out."""
+    if get_season(disc.get('name')) is None:
+        return None
+    t = [x for x in disc['titles'] if x['dur'] >= 600]
+    if len(t) >= 3:
+        longest = max(t, key=lambda x: x['dur'])
+        rest = sum(x['dur'] for x in t if x is not longest)
+        if abs(longest['dur'] - rest) <= 0.03 * rest:
+            t = [x for x in t if x is not longest]
+    if len(t) < 2 or any(x['dur'] < 2 * EP_SPLIT_MIN or x['chapters'] < 4 for x in t):
+        return None
+    for unit in range(EP_SPLIT_MIN, EP_SPLIT_MAX + 1, 5):
+        ks = [round(x['dur'] / unit) for x in t]
+        if all(k >= 2 and abs(x['dur'] - k * unit) <= 0.04 * x['dur'] for k, x in zip(ks, t)) and len(set(ks)) > 1:
+            return sorted(t, key=lambda x: x['id'])
+    return None
+
+
 def episode_groups(starts, total):
     """Cuts a video into episodes of about the same length at its chapter marks. `starts` are the chapters' start
     times in seconds, `total` the length. Returns the 0-based chapter each episode starts at, or None when no even
@@ -805,14 +827,15 @@ def split_episodes(stage, f, label, status=None):
                            "episodes of the same length. The video is kept in the work folder." % len(starts))
     if not shutil.which('mkvmerge'):
         raise RuntimeError('mkvmerge is missing, so the episodes on this disc could not be cut apart.')
-    base = os.path.join(stage, '%s_ep.mkv' % label)
+    tag = '%s_ep%s' % (label, '' if not f.get('id') else '%d' % f['id'])
+    base = os.path.join(stage, tag + '.mkv')
     cmd = ['mkvmerge', '-o', base]
     if len(groups) > 1:
         cmd += ['--split', 'chapters:' + ','.join(str(g + 1) for g in groups[1:])]
     cmd.append(src)
     (S if status is None else status)['message'] = 'Cutting the episodes apart'
     rc, out = run_proc(cmd, 3600)
-    parts = sorted(x for x in os.listdir(stage) if re.match(re.escape('%s_ep' % label) + r'-\d{3}\.mkv$', x))
+    parts = sorted(x for x in os.listdir(stage) if re.match(re.escape(tag) + r'-\d{3}\.mkv$', x))
     if rc not in (0, 1) or len(parts) != len(groups):
         for x in parts:
             try: os.remove(os.path.join(stage, x))
@@ -825,8 +848,8 @@ def split_episodes(stage, f, label, status=None):
     if size_out < 0.95 * size_in:
         raise RuntimeError('Cutting the episodes apart lost data (%.1f of %.1f GB) - the whole video is kept.' % (size_out / 2**30, size_in / 2**30))
     os.remove(src)
-    add_event('ok', "This disc keeps its episodes in one long video: cut it into %d episodes at its chapter marks (%s)"
-              % (len(made), ', '.join('%d min' % round(x['dur'] / 60) for x in made)))
+    add_event('ok', "Cut a %d-min video of the disc into %d episodes at its chapter marks (%s)"
+              % (round((total or f['dur']) / 60), len(made), ', '.join('%d min' % round(x['dur'] / 60) for x in made)))
     return made
 
 
@@ -837,6 +860,9 @@ def clip_segs(t):
 
 def choose_titles(disc):
     t = disc['titles']
+    blocks = episode_blocks(disc)
+    if blocks:                              # videos of several episodes each: rip them all and cut each one up
+        return {'type': 'TV show', 'titles': blocks, 'coverage': None, 'split': True}
     ep_like = [x for x in t if 900 <= x['dur'] <= 4200]
     kept = []          # [title, order]
     pa = []
@@ -2157,7 +2183,7 @@ def rip_disc(disc_id, home=False):
     if kind == 'TV show':
         try:
             season = int(info['season'] or 1)
-            parts = [max(1, round(durs[0] / EP_SPLIT_TYPICAL))] if plan.get('split') else episode_parts(durs)
+            parts = [max(1, round(x / EP_SPLIT_TYPICAL)) for x in durs] if plan.get('split') else episode_parts(durs)
             EP['ctx'] = {'show': info['name'], 'season': season, 'disc': info['disc'], 'rows': rows,
                          'parts': parts, 'names': get_episode_names(info['name'])}
             EP['last'] = time.time()
@@ -2345,8 +2371,13 @@ def rip_disc(disc_id, home=False):
         done_bytes += expect
     R.verbose = False
     if plan.get('split') and made:
-        made = split_episodes(stage, made[0], label)
-        rows[0]['note'] = 'cut into %d episodes' % len(made)
+        cut = []
+        for n, one in enumerate(made):
+            eps = split_episodes(stage, one, label)
+            if n < len(rows):
+                rows[n]['note'] = 'cut into %d episodes' % len(eps)
+            cut += eps
+        made = cut
     d.update(pct=100, eta=0)
     job = {'label': label, 'name': disc['name'], 'kind': kind, 'poster': d['poster'], 'files': made, 'ripped': now_str()}
     if home:

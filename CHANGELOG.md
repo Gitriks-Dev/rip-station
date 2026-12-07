@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.11.0] - 2026-12-06
+
+### Added
+- **Season DVDs that keep a few episodes in each video are cut into episodes.** "Pokemon Orange Islands Disc 2" has three videos holding 4, 3 and 4 episodes. Rip Station used to rip only the middle one and file all 65 minutes of it as one episode. Now it rips all three and cuts each one at its chapter marks, so the disc comes out as 11 episodes.
+
 ## [24.10.3] - 2026-12-06
 
 ### Fixed
