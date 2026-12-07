@@ -11,6 +11,15 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.10.1] - 2026-12-06
+
+### Changed
+- **The Upscaler page fits a phone much better.** The waiting episodes are folded into one line per season ("Season 9 · E35–E47 · 13 waiting"); tap it to see small episode buttons with an × to remove one. Finished episodes are folded the same way, with a button to upscale one again. Failed episodes are still shown in full at the top.
+- The episodes being upscaled show what step they're on, with the percentage, speed and time left on a line under it (without the PC's name in front). On a phone the PC's numbers sit in 3 small columns instead of 6 big tiles.
+
+### Fixed
+- On a phone, the number of episodes on the Upscaler button at the top no longer spills over the buttons next to it. It's now a small badge on the button's corner, and the status ("Ripping", "Problem"...) has its own line under the buttons instead of being cut off.
+
 ## [24.10.0] - 2026-12-06
 
 ### Added

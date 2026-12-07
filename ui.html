@@ -388,6 +388,21 @@ body{zoom:var(--z,1)}
 .up .st{font-size:12.5px;font-weight:650;white-space:nowrap;text-align:right;color:var(--dim)}
 .up .st.working,.up .st.filing,.up .st.linking{color:var(--amber-text)} .up .st.done{color:var(--ok)} .up .st.failed{color:var(--err)}
 .up .drow .btn{margin-left:-13px}
+.up .now .stp{display:block}
+.up .now .nums{display:block;color:var(--faint);font-size:13px}
+.up details.eg{border-top:1px dashed var(--line)}
+.up details.eg>summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:46px;padding:6px 0;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.up details.eg>summary::-webkit-details-marker{display:none}
+.up details.eg>summary svg.ic{flex:none;width:14px;height:14px;color:var(--dim);transition:transform .15s}
+.up details.eg[open]>summary svg.ic{transform:rotate(90deg)}
+.up details.eg>summary b{font-weight:620;white-space:nowrap}
+.up details.eg>summary .rg{color:var(--dim);font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.up details.eg>summary .st{margin-left:auto;padding-left:8px}
+.up .chips{display:flex;flex-wrap:wrap;gap:6px;padding:2px 0 14px 22px}
+.up .chip{display:inline-flex;align-items:center;height:32px;padding:0 2px 0 12px;border-radius:999px;background:color-mix(in srgb,var(--text) 7%,transparent);font-size:13px;font-weight:620;font-variant-numeric:tabular-nums}
+.up .chip .btn{width:28px;height:28px;padding:0;margin-left:3px;color:var(--faint)}
+.up .chip .btn svg.ic{width:13px;height:13px}
+.up .chip .btn.armed{width:auto;padding:0 11px;color:var(--amber-ink)}
 .up .drow small.err{color:var(--err);white-space:normal}
 .up .drow small.nt{white-space:normal}
 .up .counts{display:flex;flex-wrap:wrap;gap:4px 18px;color:var(--dim);font-size:13.5px;margin:0 0 12px;font-variant-numeric:tabular-nums}
@@ -468,7 +483,21 @@ dialog .acts{justify-content:flex-end;margin-top:16px}
   .state{margin-left:2px}
   .top{gap:7px;padding-top:12px}
   .top .btn .t{display:none}
-  .top .btn{width:40px;padding:0}
+  .top .btn{width:auto;flex:0 1 40px;min-width:30px;padding:0;position:relative}
+  .top{flex-wrap:wrap;gap:10px 6px}
+  .top .grow{display:none}
+  .brand{margin-right:auto}
+  .state{order:9;flex:1 1 100%;margin:0}
+  #shares:not(:empty){order:10;flex:1 1 100%}
+  .top .btn .cnt{position:absolute;top:-6px;right:-6px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;font-size:11px;line-height:19px;text-align:center;background:color-mix(in srgb,var(--text) 88%,var(--bg));color:var(--bg);box-shadow:0 0 0 2px var(--bg)}
+  .top .btn .cnt.hey{background:var(--amber);color:var(--amber-ink)}
+  .up .now{padding:14px 14px 12px}
+  .up .now b{font-size:17px}
+  .up .now .bar{margin:9px 0 13px}
+  .hwgrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  .hw{padding:8px 10px;border-radius:11px}
+  .hw small{font-size:11px}
+  .hw b{font-size:16px !important}
   .bill{font-size:15px;gap:4px 18px}
   .trow .nm small{display:block;margin-left:0}
   .toasts{left:14px;right:14px;bottom:14px;max-width:none}
@@ -577,7 +606,7 @@ function wd(id,p){ const e=$(id); if(e) e.style.width=Math.max(0,Math.min(100,p|
 let armed=null, armT=0;
 function btn(o){
   const key=o.cmd+'|'+(o.arg||''), on=armed===key;
-  return '<button class="btn '+(o.cls||'')+(on?' armed':'')+'" data-cmd="'+esc(o.cmd)+'"'+(o.arg?' data-arg="'+esc(o.arg)+'"':'')+(o.arm?' data-arm="1"':'')+'>'+(o.icon&&!on?ic(o.icon):'')+'<span class="t">'+esc(on?(o.armLabel||'Tap again to confirm'):o.label)+'</span></button>';
+  return '<button class="btn '+(o.cls||'')+(on?' armed':'')+'" data-cmd="'+esc(o.cmd)+'"'+(o.arg?' data-arg="'+esc(o.arg)+'"':'')+(o.arm?' data-arm="1"':'')+(o.title?' title="'+esc(o.title)+'" aria-label="'+esc(o.title)+'"':'')+'>'+(o.icon&&!on?ic(o.icon):'')+'<span class="t">'+esc(on?(o.armLabel||'Tap again to confirm'):o.label)+'</span></button>';
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-cmd]'); if(!b) return;
@@ -1092,7 +1121,31 @@ async function pollUp(){
 }
 const upWord={waiting:'Waiting',working:'Upscaling',filing:'Filing',linking:'Filing',done:'Done',failed:'Failed'};
 function upCurs(us){ return us.currents||(us.current?[us.current]:[]) }
-function upLine(c){ return (c.step||'Starting')+', '+Math.round(c.pct||0)+'%'+(c.fps?', '+c.fps+' fps':'')+(c.eta>=0?', '+left(c.eta).toLowerCase():'') }
+function upNums(c){ return Math.round(c.pct||0)+'%'+(c.fps?' · '+c.fps+' fps':'')+(c.eta>=0?' · '+left(c.eta).toLowerCase():'') }
+// the Episodes list: failed ones in full, the rest as one fold per season ('Season 9 · E35–E47') with small chips inside
+const upOpen={};
+function epRanges(ns){
+  ns=ns.slice().sort((a,b)=>a-b); const r=[];
+  ns.forEach(n=>{ const l=r[r.length-1]; if(l&&n===l[1]+1) l[1]=n; else if(!l||n!==l[1]) r.push([n,n]) });
+  const t=r.map(x=>x[0]===x[1]?'E'+x[0]:'E'+x[0]+'–E'+x[1]);
+  return t.length>3?t.slice(0,2).join(', ')+' and more':t.join(', ');
+}
+function upGroups(items,kind){
+  const g=new Map(), shows=new Set();
+  items.forEach(x=>{
+    const m=/^(.*?)\s*S(\d+)E(\d+)$/.exec(x.label||''), key=m?m[1]+'|'+(+m[2]):'|';
+    if(m) shows.add(m[1]);
+    if(!g.has(key)) g.set(key,{key:kind+':'+key,show:m?m[1]:'',season:m?+m[2]:null,eps:[],items:[]});
+    const o=g.get(key); o.items.push(x); if(m) o.eps.push(+m[3]);
+  });
+  return [...g.values()].map(o=>{
+    const name=o.season==null?'Other episodes':(shows.size>1?o.show+' ':'')+'Season '+o.season;
+    const chip=x=>{ const m=/E(\d+)$/.exec(x.label||''), e=m&&o.season!=null?'E'+(+m[1]):x.label;
+      return '<span class="chip">'+esc(e)+(kind==='done'?btn({cmd:'up-retry',arg:x.id,label:'',icon:'arrowsClockwise',title:'Upscale '+x.label+' again',cls:'sm quiet',arm:1,armLabel:'Upscale again?'})
+        :btn({cmd:'up-remove',arg:x.id,label:'',icon:'x',title:'Remove '+x.label+' from the queue',cls:'sm quiet',arm:1,armLabel:'Remove?'}))+'</span>' };
+    return '<details class="eg" data-k="'+esc(o.key)+'"'+(upOpen[o.key]?' open':'')+'><summary>'+ic('caretRight')+'<b>'+esc(name)+'</b><span class="rg">'+(o.eps.length?epRanges(o.eps):'')+'</span><span class="st '+kind+'">'+o.items.length+' '+(kind==='done'?'done':'waiting')+'</span></summary><div class="chips">'+o.items.map(chip).join('')+'</div></details>';
+  }).join('');
+}
 function hwTile(name,id){ return '<div class="hw"><small>'+name+'</small><b id="'+id+'">--</b></div>' }
 function hwSet(id,v,unit,warm,hot){ const e=$(id); if(!e) return; const t=v==null?'--':Math.round(v)+unit; if(e.textContent!==t) e.textContent=t; e.className=v!=null&&hot&&v>=hot?'hot':v!=null&&warm&&v>=warm?'warm':'' }
 function upsHTML(){
@@ -1101,7 +1154,7 @@ function upsHTML(){
   (S.upscale&&S.upscale.pair||[]).forEach(p=>{ h+='<div class="notice pair">'+ic('devices')+'<div class="tx"><b>'+esc(p.name)+' asks to do the upscaling.</b><small>Let it in only if that is your PC (code '+esc(p.code)+', also written in the upscaler\'s log on the PC).</small></div><div class="acts">'+btn({cmd:'up-allow',arg:p.code,label:'Let it in',cls:'sm go'})+btn({cmd:'up-deny',arg:p.code,label:'No',cls:'sm quiet'})+'</div></div>' });
   h+='<section>';
   const curs=upCurs(us), cur=curs[0];
-  if(cur) h+='<div class="now">'+curs.map((c,i)=>'<b><i class="pball" aria-hidden="true"></i>'+esc(c.label)+'</b><span id="upNow'+i+'"></span><div class="bar"><i id="upBar'+i+'"></i></div>').join('')+'<div class="hwgrid">'+
+  if(cur) h+='<div class="now">'+curs.map((c,i)=>'<b><i class="pball" aria-hidden="true"></i>'+esc(c.label)+'</b><span class="stp" id="upNow'+i+'"></span><span class="nums" id="upNum'+i+'"></span><div class="bar"><i id="upBar'+i+'"></i></div>').join('')+'<div class="hwgrid">'+
     hwTile('CPU','hwCpu')+((cur.hw||{}).cpuTemp!=null?hwTile('CPU temp','hwCpuT'):'')+hwTile('GPU','hwGpu')+hwTile('GPU temp','hwGpuT')+hwTile('GPU power','hwW')+hwTile('Video memory','hwMem')+'</div></div>';
   else if(us.paused) h+='<p><b>Paused.</b> The PC isn\'t upscaling. Episodes wait until you resume.</p>';
   else if(us.waiting) h+='<p>'+(us.pc&&us.pc.ago<120?'Starting the next episode on '+esc(us.pc.name)+'.':'<b>'+plural(us.waiting,'episode')+' waiting for the PC.</b> Turn on the gaming PC. The Pokémon Upscaler starts when you sign in.')+'</p>';
@@ -1111,15 +1164,15 @@ function upsHTML(){
     '<p class="hint">How many episodes the PC upscales at the same time. Pick 1 while you play games on the PC. Lowering it stops the extra episode right away; it starts over later.</p></div>';
   h+='<div class="counts"><span><b>'+(us.waiting||0)+'</b> waiting</span><span><b>'+(us.done||0)+'</b> done</span>'+(us.failed?'<span><b>'+us.failed+'</b> failed</span>':'')+'<span>'+(us.pc?'PC: '+esc(us.pc.name)+(us.pc.ago<120?', connected':', not connected (last seen '+esc(agoTx(us.pc.ago))+')'):'No PC connected yet')+'</span></div>';
   h+='</section>';
-  const it=U&&U.items||[];
+  const it=U&&U.items||[], curIds=new Set(curs.map(c=>c.id));
   if(it.length){
     h+='<section><h3>Episodes</h3>'+(us.failed?'<div class="acts">'+btn({cmd:'up-retry',arg:'failed',label:'Try the failed ones again',icon:'arrowsClockwise',cls:'sm'})+'</div>':'')+
-      it.map(x=>{
+      it.filter(x=>x.status!=='waiting'&&x.status!=='done'&&!(x.status==='working'&&curIds.has(x.id))).map(x=>{
         const sub=x.status==='failed'?'<small class="err">'+esc(x.error)+'</small>':(x.note?'<small class="nt">'+esc(x.note)+'</small>':(x.status==='working'||x.status==='filing'||x.status==='linking')&&x.step?'<small>'+esc(x.step)+'</small>':'');
         const act=x.status==='failed'?btn({cmd:'up-retry',arg:x.id,label:'Try again',cls:'sm quiet'})+btn({cmd:'up-remove',arg:x.id,label:'Remove',cls:'sm quiet',arm:1,armLabel:'Tap again to remove'})
-          :x.status==='done'?btn({cmd:'up-retry',arg:x.id,label:'Upscale again',cls:'sm quiet',arm:1,armLabel:'Tap again to redo it'})
-          :x.status==='waiting'?btn({cmd:'up-remove',arg:x.id,label:'Remove',cls:'sm quiet',arm:1,armLabel:'Tap again to remove'}):'';
+          :'';
         return '<div class="drow"><div class="w"><b><i class="pball" aria-hidden="true"></i>'+esc(x.label)+'</b>'+sub+(act?'<div>'+act+'</div>':'')+'</div><div class="st '+esc(x.status)+'">'+esc(upWord[x.status]||x.status)+(x.status==='working'?' '+Math.round(x.pct||0)+'%':'')+'</div></div>'}).join('')+
+      upGroups(it.filter(x=>x.status==='waiting'),'waiting')+upGroups(it.filter(x=>x.status==='done'),'done')+
       (U.doneHidden?'<p>And '+plural(U.doneHidden,'more episode')+' done earlier.</p>':'')+'</section>';
   }
   h+='<section><h3>More</h3><p>Look for Pokémon DVD episodes already on the NAS that are not upscaled or in the queue.</p><div class="acts">'+btn({cmd:'up-scan',label:'Look for episodes',icon:'magnifyingGlass',cls:'sm'})+'</div>'+
@@ -1133,10 +1186,10 @@ function renderUps(){
   tx('upsN',us.total?plural(us.total,'episode'):'');
   html($('upsBody'),upsHTML());
   const curs=upCurs(us), c=curs[0]; if(!c) return;
-  curs.forEach((x,i)=>{ tx('upNow'+i,(x.worker?x.worker+': ':'')+upLine(x)); wd('upBar'+i,x.pct) });
+  curs.forEach((x,i)=>{ tx('upNow'+i,x.step||'Starting'); tx('upNum'+i,upNums(x)); wd('upBar'+i,x.pct) });
   const w=c.hw||{};
   hwSet('hwCpu',w.cpu,'%'); hwSet('hwCpuT',w.cpuTemp,'°C',80,90); hwSet('hwGpu',w.gpu,'%'); hwSet('hwGpuT',w.gpuTemp,'°C',78,85); hwSet('hwW',w.gpuPower,' W');
-  const m=$('hwMem'); if(m){ const t=w.vram!=null?(w.vram/1024).toFixed(1)+(w.vramTotal?' / '+Math.round(w.vramTotal/1024):'')+' GB':'--'; if(m.textContent!==t) m.textContent=t }
+  const m=$('hwMem'); if(m){ const t=w.vram!=null?(w.vram/1024).toFixed(1)+(w.vramTotal?'/'+Math.round(w.vramTotal/1024):'')+' GB':'--'; if(m.textContent!==t) m.textContent=t }
 }
 function upscaler(open){
   if(open){ drawer(false); library(false) }
@@ -1146,6 +1199,7 @@ function upscaler(open){
 }
 $('bUps').onclick=()=>upscaler(!$('ups').classList.contains('open'));
 $('upsX').onclick=()=>upscaler(false);
+$('upsBody').addEventListener('toggle',e=>{ const d=e.target; if(d.dataset&&d.dataset.k) upOpen[d.dataset.k]=d.open },true);
 
 function toasts(){
   const ev=S.events||[]; if(!ev.length) return;
