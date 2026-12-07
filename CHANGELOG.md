@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.10.3] - 2026-12-06
+
+### Fixed
+- **DVDs with one title per episode get every episode again.** "Pokemon Orange Islands Disc 1" has 11 episodes, but Rip Station picked only 2 and asked about the Play All (18%). DVDs number the parts of each title from 1 again, so different episodes looked like the same video and were counted as one. Now only Blu-ray parts are compared that way, and each disc's log lists every title with its length and parts.
+
 ## [24.10.2] - 2026-12-06
 
 ### Fixed

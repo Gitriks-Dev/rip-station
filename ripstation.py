@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.10.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.10.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -830,6 +830,11 @@ def split_episodes(stage, f, label, status=None):
     return made
 
 
+def clip_segs(t):
+    """True when a title's segments are Blu-ray clip files (unique on the disc), not DVD cell numbers."""
+    return bool(t.get('segs')) and all(re.fullmatch(r'\d{5}', s) for s in t['segs'])
+
+
 def choose_titles(disc):
     t = disc['titles']
     ep_like = [x for x in t if 900 <= x['dur'] <= 4200]
@@ -862,10 +867,13 @@ def choose_titles(disc):
             return x
         # Pair an episode with its alternate cuts only when one title's segments contain the
         # other's (e.g. intro + episode vs episode) and their lengths are within 2 minutes.
+        # Only Blu-ray clip numbers ('00800') name the same video on the whole disc. A DVD's segments are cell
+        # numbers counted again in each title set, so 11 Orange Islands episodes all read '1-3' or '1-4' and were
+        # taken for 2 episodes with alternate cuts.
         for i in range(len(cands)):
             for j in range(i + 1, len(cands)):
                 x, y = cands[i], cands[j]
-                if not x['segs'] or not y['segs'] or abs(x['dur'] - y['dur']) > 120:
+                if not clip_segs(x) or not clip_segs(y) or abs(x['dur'] - y['dur']) > 120:
                     continue
                 x_in_y = all(s in y['segs'] for s in x['segs'])
                 y_in_x = all(s in x['segs'] for s in y['segs'])
@@ -2128,6 +2136,9 @@ def rip_disc(disc_id, home=False):
                 job_log_write('[MKV  ] Title #%d stream %d: %s' % (t['id'], n, ' | '.join('%s=%s' % kv for kv in sorted(st.items()))))
     except Exception as e:
         add_event('debug', 'Could not read the formats from the disc info: %s' % e)
+    for t in disc['titles']:
+        job_log_write('[MKV  ] Title #%d: %s, %d chapters, segments %s' % (t['id'], '%d:%02d:%02d' % (t['dur'] // 3600, t['dur'] % 3600 // 60, t['dur'] % 60),
+                                                                            t['chapters'], ','.join(t['segs']) or '-'))
     S['message'] = 'Picking titles'
     add_event('info', 'Picked %s: %d title(s) #%s, about %d min' % (kind, len(ids), ', #'.join(str(i) for i in ids), mins))
     if home:
