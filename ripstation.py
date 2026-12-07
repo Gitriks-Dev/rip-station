@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.11.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.12.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5513,10 +5513,77 @@ def jf_refresh():
     return False
 
 
+# How Jellyfin shows each season of these shows: its number and its full name, nothing shortened.
+# Only the name changes: the season number, the episodes and their versions stay as they are.
+SEASON_TITLES = {'pokemon': {
+    1: 'Indigo League', 2: 'Adventures in the Orange Islands', 3: 'The Johto Journeys', 4: 'Johto League Champions',
+    5: 'Master Quest', 6: 'Advanced', 7: 'Advanced Challenge', 8: 'Advanced Battle', 9: 'Battle Frontier',
+    10: 'Diamond & Pearl', 11: 'Diamond & Pearl: Battle Dimension', 12: 'Diamond & Pearl: Galactic Battles',
+    13: 'Diamond & Pearl: Sinnoh League Victors', 14: 'Black & White', 15: 'Black & White: Rival Destinies',
+    16: 'Black & White: Adventures in Unova and Beyond', 17: 'XY', 18: 'XY: Kalos Quest', 19: 'XYZ', 20: 'Sun & Moon',
+    21: 'Sun & Moon: Ultra Adventures', 22: 'Sun & Moon: Ultra Legends', 23: 'Journeys', 24: 'Master Journeys',
+    25: 'Ultimate Journeys'},
+    'avatarthelastairbender': {1: 'Book One: Water', 2: 'Book Two: Earth', 3: 'Book Three: Fire'},
+    'thelegendofkorra': {1: 'Book One: Air', 2: 'Book Two: Spirits', 3: 'Book Three: Change', 4: 'Book Four: Balance'}}
+
+
+def _show_key(name):
+    """'Avatar: The Last Airbender', 'Avatar The Last Airbender (2005)' -> 'avatarthelastairbender'."""
+    return fold(re.sub(r'\(\d{4}\)\s*$', '', (name or '').strip()))
+
+
+def season_title(show, num):
+    """'Season 11 - Diamond & Pearl: Battle Dimension' for a show with known season names, else None."""
+    titles = SEASON_TITLES.get(_show_key(show)) or {}
+    return 'Season %d - %s' % (num, titles[num]) if num in titles else None
+
+
+def jf_name_seasons():
+    """Gives the seasons of shows in SEASON_TITLES their names in Jellyfin and locks the name so a metadata refresh
+    keeps it. A season whose name is already locked (named by hand) is left alone. Returns how many were renamed."""
+    tok = jf_conf().get('token')
+    if not tok:
+        return 0
+    done = 0
+    try:
+        uid = urllib.parse.quote(jf_user_id() or '')
+        series = jf_req('/Items?userId=%s&IncludeItemTypes=Series&Recursive=true&Fields=Path&Limit=2000' % uid, token=tok, timeout=30)
+        for sr in series.get('Items') or []:
+            folder = os.path.basename((sr.get('Path') or '').rstrip('/\\'))
+            show = next((n for n in (sr.get('Name') or '', folder) if _show_key(n) in SEASON_TITLES), None)
+            if not show:
+                continue
+            for se in jf_req('/Shows/%s/Seasons?userId=%s' % (sr['Id'], uid), token=tok, timeout=30).get('Items') or []:
+                want = season_title(show, se.get('IndexNumber'))
+                if not want or se.get('Name') == want:
+                    continue
+                item = jf_req('/Items/%s?userId=%s' % (se['Id'], uid), token=tok, timeout=30)
+                locked = item.get('LockedFields') or []
+                if 'Name' in locked or item.get('LockData'):
+                    continue
+                item['Name'] = want
+                item['LockedFields'] = locked + ['Name']
+                jf_req('/Items/%s' % se['Id'], 'POST', body=item, token=tok, timeout=30)
+                add_event('info', 'Jellyfin: named %s %s' % (sr.get('Name') or show, want), 'copy')
+                done += 1
+    except Exception as e:
+        add_event('debug', 'Naming seasons in Jellyfin failed: %s' % e, 'copy')
+    return done
+
+
+def name_seasons_later(delays=(60, 300)):
+    """Jellyfin adds a new season during its scan, so name seasons a little after each filing."""
+    for d in delays:
+        tm = threading.Timer(d, jf_name_seasons)
+        tm.daemon = True
+        tm.start()
+
+
 def after_filed():
     """Something was added to Movies, TV Shows or Home Stuff: have Jellyfin pick it up now."""
     if jf_conf().get('token'):
         threading.Thread(target=jf_refresh, daemon=True, name='jellyfin-scan').start()
+        name_seasons_later()
     for delay in (5, 90, 300):                      # the library on the page: now (folder list), then once Jellyfin has it
         tm = threading.Timer(delay, lambda: LIB.update(t=0))
         tm.daemon = True                             # never keeps Rip Station (or a test) from closing
@@ -6418,6 +6485,7 @@ def main():
     supervise('copy', copy_loop)
     threading.Thread(target=snapshot_loop, daemon=True, name='snapshot').start()
     threading.Thread(target=self_check, daemon=True, name='selfcheck').start()
+    name_seasons_later((30,))                      # seasons added while Rip Station was off
     class QuietServer(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
             # a phone or browser dropping its connection is normal - don't fill the log with it

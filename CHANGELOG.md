@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.12.0] - 2026-12-07
+
+### Added
+- **Seasons show their names in Jellyfin.** Pokémon seasons now read like "Season 9 - Battle Frontier" or "Season 11 - Diamond & Pearl: Battle Dimension", with nothing shortened, for all 25 seasons. Avatar: The Last Airbender ("Season 1 - Book One: Water") and The Legend of Korra ("Season 2 - Book Two: Spirits") get the same. Rip Station names a new season a minute after filing it (and again 5 minutes later), and checks once when it starts. Only the name changes: season numbers, episodes and the 1080p/DVD versions stay as they are. The name is locked so Jellyfin's refreshes keep it, and a season you've renamed yourself is left alone.
+
 ## [24.11.1] - 2026-12-07
 
 ### Fixed
