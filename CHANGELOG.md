@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.13.2] - 2026-12-07
+
+### Fixed
+- **Pokémon discs that only say the season's name are filed as Pokémon episodes.** "Black & White V1" has no "Pokémon" on it, so Rip Station took it for a 2-hour movie called "Black & White V1". A label made of exactly a Pokémon season's name plus a volume or disc number (V1, Vol 2, D3, Disc 4) now counts as that season and disc: "Black & White V1" is season 14, disc 1, cut into episodes like the other season sets. "Rival Destinies V2" or "Diamond & Pearl D4" work the same way.
+
 ## [24.13.1] - 2026-12-07
 
 ### Fixed

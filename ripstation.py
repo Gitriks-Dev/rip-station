@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.13.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.13.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -334,12 +334,31 @@ VIZ_POKEMON = {'IL': 1, 'OI': 2, 'JJ': 3, 'JLC': 4, 'MQ': 5}
 VIZ_RE = re.compile(r'(?i)^VIZ\s+(%s)\s+VOL\.?\s*(\d{1,2})$' % '|'.join(VIZ_POKEMON))
 
 
+# Some Pokémon season sets print only the season's name and a volume or disc number, with no 'Pokemon' at all:
+# 'Black & White V1' is season 14, disc 1. The words must be exactly the season's name (a BW/DP prefix may be left out).
+SEASON_ONLY_RE = re.compile(r'(?i)^(.*?\S)\s*\b(?:v|vol\.?|volume|d|dis[ck])\s*(\d{1,2})$')
+
+
+def pokemon_season_only(label):
+    m = SEASON_ONLY_RE.match(re.sub(r'[_\s]+', ' ', label or '').strip())
+    if not m:
+        return None
+    want = set(w for w in _words(m.group(1)) if w not in _FILLER)
+    if not want or 'pokemon' in want:
+        return None
+    for num, title in NAMED_SEASONS['pokemon']:
+        have = [w for w in _words(title) if w not in _FILLER]
+        if want == set(have) or want == set(w for w in have if w not in ('bw', 'dp')):
+            return {'name': 'Pokemon', 'season': num, 'disc': int(m.group(2))}
+    return None
+
+
 def label_alias(label):
-    """{'name', 'season', 'disc'} for a label written in a publisher's code, or None."""
+    """{'name', 'season', 'disc'} for a label written in a publisher's code or with only a Pokémon season's name, or None."""
     m = VIZ_RE.match(re.sub(r'[_\s]+', ' ', label or '').strip())
     if m:
         return {'name': 'Pokemon', 'season': VIZ_POKEMON[m.group(1).upper()], 'disc': int(m.group(2))}
-    return None
+    return pokemon_season_only(label)
 
 
 def parse_label(label):

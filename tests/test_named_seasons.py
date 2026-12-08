@@ -113,5 +113,15 @@ open(os.path.join(d, 'Some Film.mkv'), 'wb').write(b'x')
 rs.movie_to_tv('Some Film')
 check('a real film stays in Movies', os.path.exists(os.path.join(d, 'Some Film.mkv')), True)
 
+# 5. Labels with only the season's name and a volume number (Dec 7: 'Black & White V1' was filed as a movie)
+for label, want in [('Black & White V1', ('Pokemon', 14, 1)), ('Black & White V2', ('Pokemon', 14, 2)),
+                    ('Black and White Vol 3', ('Pokemon', 14, 3)), ('Rival Destinies V2', ('Pokemon', 15, 2)),
+                    ('Diamond & Pearl D4', ('Pokemon', 10, 4)), ('XY Kalos Quest Disc 1', ('Pokemon', 18, 1))]:
+    info = rs.parse_label(label)
+    check('%s -> season/disc' % label, (info['name'], info['season'], info['disc']), want)
+    check('%s -> get_season' % label, rs.get_season(label), want[1])
+for label in ('Black & White', 'Black Panther V1', 'Pirates of the Caribbean D1', 'Black & White Movie V1'):
+    check('%s is not a Pokémon season' % label, rs.label_alias(label), None)
+
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)
