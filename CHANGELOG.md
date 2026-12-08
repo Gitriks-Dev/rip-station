@@ -11,18 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
-<<<<<<< HEAD
 ## [24.13.3] - 2026-12-07
 
 ### Fixed
 - A Pokémon season disc now shows that season's DVD cover while it rips (the same cover as in Library > TV Shows), instead of whatever picture a web search found for the disc's label. "Black & White V2" had been showing a big "V2" logo.
 - A season disc no longer keeps a picture that was found while it was still mistaken for a movie.
-=======
-## [24.13.3] - 2026-12-08
-
-### Fixed
-- **A Pokémon disc shows its season's DVD cover while it rips.** "Black & White V2" showed a picture that wasn't a Pokémon poster at all. Every Pokémon season disc now uses the same box cover as that season in Library > TV Shows, also for a disc that had already picked a wrong picture.
->>>>>>> 8f2bdb5 (v24.13.3: Pokémon discs show their season's DVD cover while ripping)
 
 ## [24.13.2] - 2026-12-07
 

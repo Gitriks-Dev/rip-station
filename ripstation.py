@@ -7,7 +7,7 @@ Rip Station (NAS edition)
   The window is a web page served on port 8765.
 """
 import os, re, sys, json, time, glob, shutil, errno, struct, threading, subprocess, queue, traceback
-import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes, filecmp
+import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = '24.13.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
@@ -1709,7 +1709,6 @@ def tv_poster_url(name, season=None):
     return img.get('original') or img.get('medium')
 
 
-<<<<<<< HEAD
 def pokemon_disc_poster(season):
     """A Pokémon season disc shows that season set's DVD cover (the one in Library > TV Shows), kept as
     data/posters/pokemon-season-NN.jpg. None when the cover can't be had."""
@@ -1725,22 +1724,6 @@ def pokemon_disc_poster(season):
         return leaf
     except Exception as e:
         add_event('debug', 'Could not keep the Pokémon season %s cover as a poster: %s' % (season, e))
-=======
-def pokemon_cover_poster(leaf, season):
-    """A Pokémon season disc shows its season set's DVD cover (the one in Library > TV Shows), kept as the disc's poster.
-    Replaces whatever poster an older version picked for that disc. Returns the leaf, or None without a cover."""
-    found = season_cover_file(season) if season in POKEMON_SETS else None
-    if not found:
-        return None
-    path = os.path.join(POSTERS, leaf)
-    try:
-        if not os.path.exists(path) or not filecmp.cmp(found[0], path, shallow=False):
-            shutil.copyfile(found[0], path + '.tmp')
-            os.replace(path + '.tmp', path)
-        return leaf
-    except Exception as e:
-        add_event('debug', 'Could not use the DVD cover as the poster: %s' % e)
->>>>>>> 8f2bdb5 (v24.13.3: Pokémon discs show their season's DVD cover while ripping)
         return None
 
 
@@ -1754,10 +1737,6 @@ def get_poster(name, kind, label, season=None):
     key = '%s season %s' % (name, season) if kind == 'TV show' and name and season is not None else label
     leaf = safe_name(key) + '.jpg'
     path = os.path.join(POSTERS, leaf)
-    if kind == 'TV show' and season is not None and is_pokemon(name or ''):
-        got = pokemon_cover_poster(leaf, int(season))
-        if got:
-            return got
     if os.path.exists(path):
         return leaf
     if not name:

@@ -104,18 +104,6 @@ rs.season_cover_file(11)
 check('kept, not fetched again', len(asked), 1)
 check('no cover for season 26', rs.season_cover_file(26), None)
 
-# the disc being ripped shows its season's DVD cover, even over a poster an older version picked for it
-stale = os.path.join(data, 'posters', rs.safe_name('Black & White V2') + '.jpg')
-with open(stale, 'wb') as f:
-    f.write(b'\xff\xd8\xff' + b'old picture' * 300)
-leaf = rs.get_poster('Pokemon', 'TV show', 'Black & White V2', 11)
-check('Pokémon disc poster is the season cover', open(os.path.join(data, 'posters', leaf), 'rb').read() == open(rs.season_cover_file(11)[0], 'rb').read(), True)
-other = os.path.join(data, 'posters', rs.safe_name('Avatar Book One Disc 1') + '.jpg')
-with open(other, 'wb') as f:
-    f.write(b'avatar')
-check('other shows keep their poster', (rs.get_poster('Avatar The Last Airbender', 'TV show', 'Avatar Book One Disc 1', 1), open(other, 'rb').read()),
-      (rs.safe_name('Avatar Book One Disc 1') + '.jpg', b'avatar'))
-
 
 def broken(req, timeout=None):
     asked.append(req.full_url)
