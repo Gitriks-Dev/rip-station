@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.13.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.13.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1709,8 +1709,33 @@ def tv_poster_url(name, season=None):
     return img.get('original') or img.get('medium')
 
 
+def pokemon_disc_poster(season):
+    """A Pokémon season disc shows that season set's DVD cover (the one in Library > TV Shows), kept as
+    data/posters/pokemon-season-NN.jpg. None when the cover can't be had."""
+    try:
+        found = season_cover_file(int(season))
+    except Exception:
+        found = None
+    if not found:
+        return None
+    leaf = 'pokemon-season-%02d.jpg' % int(season)
+    try:
+        shutil.copyfile(found[0], os.path.join(POSTERS, leaf))
+        return leaf
+    except Exception as e:
+        add_event('debug', 'Could not keep the Pokémon season %s cover as a poster: %s' % (season, e))
+        return None
+
+
 def get_poster(name, kind, label, season=None):
-    leaf = safe_name(label) + '.jpg'
+    if kind == 'TV show' and norm(name) == 'pokemon' and season is not None:
+        leaf = pokemon_disc_poster(season)
+        if leaf:
+            return leaf
+    # A TV season disc is kept under its show and season, so a picture found while the disc was
+    # still taken for a movie (a "Black & White V2" movie poster) is not shown for it.
+    key = '%s season %s' % (name, season) if kind == 'TV show' and name and season is not None else label
+    leaf = safe_name(key) + '.jpg'
     path = os.path.join(POSTERS, leaf)
     if os.path.exists(path):
         return leaf

@@ -50,5 +50,24 @@ def broken(url, timeout=None):
 rs.http_json = broken
 check('season lookup fails: the show poster', rs.tv_poster_url('Pokemon', 9), 'https://static.tvmaze.com/show-journeys.jpg')
 
+# Pokémon season discs show the season set's DVD cover (the Library's), not a picture looked up by the label.
+# A "Black & White V2" movie poster saved while the disc was still taken for a movie must not stick.
+os.makedirs(rs.POSTERS, exist_ok=True)
+cover = os.path.join(rs.POSTERS, 'pokemon-season-14.img')
+with open(cover, 'wb') as f:
+    f.write(b'\xff\xd8\xff\xe0' + b'x' * 3000)
+with open(os.path.join(rs.POSTERS, rs.safe_name('Black & White V2') + '.jpg'), 'wb') as f:
+    f.write(b'wrong movie poster')
+rs.http_json = lambda url, timeout=None: (_ for _ in ()).throw(AssertionError('no web lookup for a Pokémon season'))
+check('Pokémon S14 disc: the season 14 cover', rs.get_poster('Pokemon', 'TV show', 'Black & White V2', 14), 'pokemon-season-14.jpg')
+check('accented name too', rs.get_poster('Pokémon', 'TV show', 'Pokémon Season 14 Disc 1', 14), 'pokemon-season-14.jpg')
+with open(os.path.join(rs.POSTERS, 'pokemon-season-14.jpg'), 'rb') as f:
+    check('cover copied as the poster', f.read(4), b'\xff\xd8\xff\xe0')
+check('a movie keeps its label poster', rs.get_poster('Black & White V2', 'Movie', 'Black & White V2'), rs.safe_name('Black & White V2') + '.jpg')
+# another show's season disc: kept by show and season, not by label
+with open(os.path.join(rs.POSTERS, rs.safe_name('Avatar season 2') + '.jpg'), 'wb') as f:
+    f.write(b'avatar s2')
+check('other show: poster kept by show and season', rs.get_poster('Avatar', 'TV show', 'Black & White V2', 2), rs.safe_name('Avatar season 2') + '.jpg')
+
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)
