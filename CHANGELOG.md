@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.0] - 2026-12-08
+
+### Added
+- **Pokémon seasons in Jellyfin all have their DVD box cover as their poster.** Jellyfin picks season posters on its own, so the Pokémon seasons had pictures in all kinds of styles. Rip Station now gives each Pokémon season in Jellyfin the cover of its VIZ DVD set, the same one as in Library > TV Shows, and does the same for new seasons a minute after they're filed. Each season gets it once: if you change a season's poster yourself in Jellyfin, Rip Station leaves it.
+
 ## [24.13.3] - 2026-12-07
 
 ### Fixed

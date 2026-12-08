@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.13.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.14.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -5625,10 +5625,74 @@ def jf_name_seasons():
     return done
 
 
+JF_COVERS_FILE = os.path.join(DATA, 'jellyfin-covers.json')   # Jellyfin season id -> Pokémon season whose DVD cover it was given
+
+
+def jf_post_image(item_id, data, ctype, token, kind='Primary'):
+    """Sets an item's picture in Jellyfin. Jellyfin takes the picture base64-encoded in the body."""
+    import base64
+    auth = 'MediaBrowser Client="Rip Station", Device="NAS", DeviceId="%s", Version="%s", Token="%s"' % (jf_device_id(), VERSION, token)
+    req = urllib.request.Request(jf_base() + '/Items/%s/Images/%s' % (item_id, kind), data=base64.b64encode(data), method='POST',
+                                 headers={'User-Agent': UA, 'Authorization': auth, 'Content-Type': ctype})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        r.read()
+
+
+def jf_cover_seasons():
+    """Gives every Pokémon season in Jellyfin the poster of its VIZ DVD set, the same cover as in Library > TV Shows,
+    so all seasons look alike. Each season gets it once (data/jellyfin-covers.json): a poster changed by hand in
+    Jellyfin afterwards is left alone. Jellyfin's normal refreshes keep it. Returns how many were set."""
+    tok = jf_conf().get('token')
+    if not tok:
+        return 0
+    try:
+        with open(JF_COVERS_FILE, encoding='utf-8') as f:
+            done = json.load(f)
+    except Exception:
+        done = {}
+    n = 0
+    try:
+        uid = urllib.parse.quote(jf_user_id() or '')
+        series = jf_req('/Items?userId=%s&IncludeItemTypes=Series&Recursive=true&Fields=Path&Limit=2000' % uid, token=tok, timeout=30)
+        for sr in series.get('Items') or []:
+            folder = os.path.basename((sr.get('Path') or '').rstrip('/\\'))
+            if not any(_show_key(x) == 'pokemon' for x in (sr.get('Name') or '', folder)):
+                continue
+            for se in jf_req('/Shows/%s/Seasons?userId=%s' % (sr['Id'], uid), token=tok, timeout=30).get('Items') or []:
+                num, sid = se.get('IndexNumber'), se.get('Id') or ''
+                if num not in POKEMON_SETS or sid in done or not re.match(r'^[0-9a-f]{32}$', sid):
+                    continue
+                found = season_cover_file(num)
+                if not found:
+                    continue
+                with open(found[0], 'rb') as f:
+                    jf_post_image(sid, f.read(), found[1], tok)
+                done[sid] = num
+                n += 1
+                add_event('info', 'Jellyfin: Pokémon season %d has its DVD cover as its poster' % num, 'copy')
+                try:
+                    os.remove(os.path.join(POSTERS, 'jf-%s.jpg' % sid))     # the Library's kept copy of the old poster
+                except Exception:
+                    pass
+    except Exception as e:
+        add_event('debug', 'Setting the Pokémon season posters in Jellyfin failed: %s' % e, 'copy')
+    if n:
+        tmp = JF_COVERS_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(done, f)
+        os.replace(tmp, JF_COVERS_FILE)
+    return n
+
+
+def jf_season_jobs():
+    jf_name_seasons()
+    jf_cover_seasons()
+
+
 def name_seasons_later(delays=(60, 300)):
-    """Jellyfin adds a new season during its scan, so name seasons a little after each filing."""
+    """Jellyfin adds a new season during its scan, so name seasons (and give Pokémon seasons their cover) a little after each filing."""
     for d in delays:
-        tm = threading.Timer(d, jf_name_seasons)
+        tm = threading.Timer(d, jf_season_jobs)
         tm.daemon = True
         tm.start()
 
