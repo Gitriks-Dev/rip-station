@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.2] - 2026-12-09
+
+### Fixed
+- Discs labelled "Pokémon The Series: XY Kalos" are the XY Kalos Quest set, so they're now filed as season 18. Version 24.14.1 had put them in season 17 (XY) by mistake.
+
 ## [24.14.1] - 2026-12-09
 
 ### Fixed

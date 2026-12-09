@@ -123,9 +123,9 @@ for label, want in [('Black & White V1', ('Pokemon', 14, 1)), ('Black & White V2
 for label in ('Black & White', 'Black Panther V1', 'Pirates of the Caribbean D1', 'Black & White Movie V1'):
     check('%s is not a Pokémon season' % label, rs.label_alias(label), None)
 
-# 6. VIZ XY labels with a '#hex' tag after the disc number (Dec 9, 2026)
-for label, want in [('Pokémon The Series_ XY Kalos D1#6CFA', ('Pokemon', 17, 1)),
-                    ('Pokémon The Series_ XY Kalos D4', ('Pokemon', 17, 4)),
+# 6. VIZ XY Kalos Quest labels ("XY Kalos" = season 18) with a '#hex' tag after the disc number (Dec 9, 2026)
+for label, want in [('Pokémon The Series_ XY Kalos D1#6CFA', ('Pokemon', 18, 1)),
+                    ('Pokémon The Series_ XY Kalos D4', ('Pokemon', 18, 4)),
                     ('Pokémon The Series_ XY Kalos Quest D2#0A1B', (None, 18, 2))]:
     p = rs.parse_label(label)
     got = (p['name'] if want[0] else None, p['season'], p['disc'])

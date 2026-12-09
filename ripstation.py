@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.14.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.14.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -363,8 +363,8 @@ def clean_label(label):
 
 
 # VIZ labels that name a Pokémon season set in their own words: words of the name -> season.
-# 'Pokémon The Series_ XY Kalos D1' is disc 1 of the XY set (season 17); Kalos Quest (18) says 'Quest'.
-POKEMON_LABEL_NAMES = {('xy', 'kalos'): 17}
+# 'Pokémon The Series_ XY Kalos D1' is disc 1 of the XY Kalos Quest set (season 18, checked against the box).
+POKEMON_LABEL_NAMES = {('xy', 'kalos'): 18}
 POKEMON_LABEL_RE = re.compile(r'(?i)^pok[eé]mon(?:\s+the\s+series)?\s*:?\s+(.*?\S)\s*\b(?:v|vol\.?|volume|d|dis[ck])\s*(\d{1,2})$')
 
 
