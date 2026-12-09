@@ -123,5 +123,16 @@ for label, want in [('Black & White V1', ('Pokemon', 14, 1)), ('Black & White V2
 for label in ('Black & White', 'Black Panther V1', 'Pirates of the Caribbean D1', 'Black & White Movie V1'):
     check('%s is not a Pokémon season' % label, rs.label_alias(label), None)
 
+# 6. VIZ XY labels with a '#hex' tag after the disc number (Dec 9, 2026)
+for label, want in [('Pokémon The Series_ XY Kalos D1#6CFA', ('Pokemon', 17, 1)),
+                    ('Pokémon The Series_ XY Kalos D4', ('Pokemon', 17, 4)),
+                    ('Pokémon The Series_ XY Kalos Quest D2#0A1B', (None, 18, 2))]:
+    p = rs.parse_label(label)
+    got = (p['name'] if want[0] else None, p['season'], p['disc'])
+    check('label %r' % label, got, want)
+    check('season of %r' % label, rs.get_season(label), want[1])
+check('tag removed', rs.clean_label('Pokémon The Series_ XY Kalos D1#6CFA'), 'Pokémon The Series_ XY Kalos D1')
+check('a real # in a name stays', rs.clean_label('Pirates #1 D1'), 'Pirates #1 D1')
+
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)

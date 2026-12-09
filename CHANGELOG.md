@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.1] - 2026-12-09
+
+### Fixed
+- The Pokémon XY discs ("Pokémon The Series: XY Kalos D1") are now read as season 17 discs instead of a movie. These discs carry a short code after their name ("#6CFA"), which hid the disc number, and "XY Kalos" without "Quest" now means the XY set rather than XY Kalos Quest.
+
 ## [24.14.0] - 2026-12-08
 
 ### Added

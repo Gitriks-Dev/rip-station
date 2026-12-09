@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.14.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.14.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -353,15 +353,37 @@ def pokemon_season_only(label):
     return None
 
 
+LABEL_TAG_RE = re.compile(r'#[0-9A-Fa-f]{4}$')
+
+
+def clean_label(label):
+    """A disc label without the '#6CFA'-style tag some discs carry after their name
+    ('Pokémon The Series_ XY Kalos D1#6CFA')."""
+    return LABEL_TAG_RE.sub('', (label or '').strip()).strip()
+
+
+# VIZ labels that name a Pokémon season set in their own words: words of the name -> season.
+# 'Pokémon The Series_ XY Kalos D1' is disc 1 of the XY set (season 17); Kalos Quest (18) says 'Quest'.
+POKEMON_LABEL_NAMES = {('xy', 'kalos'): 17}
+POKEMON_LABEL_RE = re.compile(r'(?i)^pok[eé]mon(?:\s+the\s+series)?\s*:?\s+(.*?\S)\s*\b(?:v|vol\.?|volume|d|dis[ck])\s*(\d{1,2})$')
+
+
 def label_alias(label):
     """{'name', 'season', 'disc'} for a label written in a publisher's code or with only a Pokémon season's name, or None."""
-    m = VIZ_RE.match(re.sub(r'[_\s]+', ' ', label or '').strip())
+    label = clean_label(label)
+    m = VIZ_RE.match(re.sub(r'[_\s]+', ' ', label).strip())
     if m:
         return {'name': 'Pokemon', 'season': VIZ_POKEMON[m.group(1).upper()], 'disc': int(m.group(2))}
+    m = POKEMON_LABEL_RE.match(re.sub(r'[_\s]+', ' ', label).strip())
+    if m:
+        season = POKEMON_LABEL_NAMES.get(tuple(_words(m.group(1))))
+        if season:
+            return {'name': 'Pokemon', 'season': season, 'disc': int(m.group(2))}
     return pokemon_season_only(label)
 
 
 def parse_label(label):
+    label = clean_label(label)
     alias = label_alias(label)
     if alias:
         return alias
@@ -392,6 +414,7 @@ SN_NAMED_RE = re.compile(r"(?i)^(.*?\S)\s+S(\d{1,2})\s+(?:[^\W\d][\w&'-]*\s+)+(?
 
 
 def get_season(label):
+    label = clean_label(label)
     alias = label_alias(label)
     if alias:
         return alias['season']
@@ -1162,7 +1185,7 @@ def get_disc_id():
     try:
         raw = subprocess.run(['blkid', DRIVE], capture_output=True, text=True, timeout=20).stdout
         m = re.search(r'\bLABEL="([^"]*)"', raw)
-        label = m.group(1).strip() if m else ''
+        label = clean_label(m.group(1)) if m else ''
     except Exception:
         pass
     if not label:
