@@ -71,7 +71,9 @@ d3 = {'name': 'VIZ_OI_Vol3', 'titles': [{'id': n, 'dur': x, 'chapters': 12, 'seg
                                          for n, x in enumerate([3923, 3913, 3915, 3920])]}
 real_known = rs.known_episode_secs
 rs.known_episode_secs = lambda show: None
-check('equal videos, no episodes of the show on the NAS yet: not cut', rs.episode_blocks(d3), None)
+check('equal Pokémon videos of 3 episodes, no episodes on the NAS yet: still cut', [x['id'] for x in rs.episode_blocks(d3)], [0, 1, 2, 3])
+check('equal videos of another show, no episodes on the NAS yet: not cut',
+      rs.episode_blocks(dict(d3, name='Some Drama Season 2 Disc 3')), None)
 rs.known_episode_secs = lambda show: 1311 if show == 'Pokemon' else None
 plan = rs.choose_titles(d3)
 check('equal videos of 3 known-length episodes: all four, cut', ([x['id'] for x in plan['titles']], plan.get('split')), ([0, 1, 2, 3], True))
