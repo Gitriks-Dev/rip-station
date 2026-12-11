@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.4] - 2026-12-11
+
+### Fixed
+- Indigo League discs are now really cut into their episodes. 24.14.3 knew the disc was season 1 but still ripped its three videos as 3 long episodes, because it couldn't tell the episode length from the Pokémon episodes already on the NAS. A Pokémon disc whose videos are each a few 20-24 minute episodes is now always cut into those episodes.
+
 ## [24.14.3] - 2026-12-11
 
 ### Fixed

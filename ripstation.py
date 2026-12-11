@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.14.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.14.4'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -836,6 +836,13 @@ def episode_blocks(disc):
         ks = [round(x['dur'] / ep) for x in t]
         if all(k >= 2 and abs(x['dur'] - k * ep) <= 0.08 * x['dur'] for k, x in zip(ks, t)):
             return sorted(t, key=lambda x: x['id'])
+    # A Pokémon season disc never has 45-minute episodes, so equal videos that are each a whole number of 20-24 minute
+    # episodes are blocks even when the NAS has no episodes to compare with ('Pokemon Disc 1': three 65-min videos).
+    if is_pokemon(parse_label(disc.get('name') or '')['name']):
+        for unit in range(20 * 60, 24 * 60 + 1, 5):
+            ks = [round(x['dur'] / unit) for x in t]
+            if all(k >= 2 and abs(x['dur'] - k * unit) <= 0.04 * x['dur'] for k, x in zip(ks, t)):
+                return sorted(t, key=lambda x: x['id'])
     return None
 
 

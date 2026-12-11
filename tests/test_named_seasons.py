@@ -151,6 +151,15 @@ rs.known_episode_secs = lambda show: 1290 if show == 'Pokemon' else None
 plan = rs.choose_titles(il)
 check('Indigo League disc 1: three videos cut into episodes', (plan['split'], [t['id'] for t in plan['titles']]), (True, [0, 1, 2]))
 rs.known_episode_secs = real_known
+# 8. ...even when the episodes already on the NAS give no usable length (24.14.3 still ripped them as 3 episodes)
+for known in (None, 1500):
+    rs.known_episode_secs = lambda show, k=known: k
+    plan = rs.choose_titles(il)
+    check('Indigo League disc 1, NAS length %r: cut into episodes' % known, (plan.get('split'), [t['id'] for t in plan['titles']]), (True, [0, 1, 2]))
+    check('Indigo League disc 1, NAS length %r: 9 episodes' % known, [max(1, round(t['dur'] / rs.EP_SPLIT_TYPICAL)) for t in plan['titles']], [3, 3, 3])
+rs.known_episode_secs = lambda show: None
+check('a drama with equal 65-min episodes stays whole', rs.episode_blocks(dict(il, name='Some Drama Season 1 Disc 1')), None)
+rs.known_episode_secs = real_known
 
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)
