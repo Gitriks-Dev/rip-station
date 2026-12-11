@@ -134,5 +134,23 @@ for label, want in [('Pokémon The Series_ XY Kalos D1#6CFA', ('Pokemon', 18, 1)
 check('tag removed', rs.clean_label('Pokémon The Series_ XY Kalos D1#6CFA'), 'Pokémon The Series_ XY Kalos D1')
 check('a real # in a name stays', rs.clean_label('Pirates #1 D1'), 'Pirates #1 D1')
 
+# 7. The VIZ Indigo League set reads only 'Pokemon Disc 1' (Dec 11, 2026): season 1, and its three videos of
+#    3 episodes each are cut into 9 episodes instead of being filed as episodes 1-3.
+for label, want in [('Pokemon Disc 1', ('Pokemon', 1, 1)), ('POKEMON_DISC_9', ('Pokemon', 1, 9)),
+                    ('Pokémon D3', ('Pokemon', 1, 3))]:
+    p = rs.parse_label(label)
+    check('label %r' % label, (p['name'], p['season'], p['disc']), want)
+    check('season of %r' % label, rs.get_season(label), want[1])
+check('a named set is not season 1', rs.get_season('Pokemon Season 20 Disc 1'), 20)
+il = {'name': 'Pokemon Disc 1', 'titles': [
+    {'id': 0, 'dur': 3896, 'chapters': 9, 'segs': ['1', '2-3', '4'], 'bytes': 2.5e9},
+    {'id': 1, 'dur': 3895, 'chapters': 9, 'segs': ['1', '2-3', '4'], 'bytes': 2.5e9},
+    {'id': 2, 'dur': 4073, 'chapters': 10, 'segs': ['1', '2-3', '4'], 'bytes': 2.6e9}]}
+real_known = rs.known_episode_secs
+rs.known_episode_secs = lambda show: 1290 if show == 'Pokemon' else None
+plan = rs.choose_titles(il)
+check('Indigo League disc 1: three videos cut into episodes', (plan['split'], [t['id'] for t in plan['titles']]), (True, [0, 1, 2]))
+rs.known_episode_secs = real_known
+
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)

@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.14.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.14.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -368,12 +368,20 @@ POKEMON_LABEL_NAMES = {('xy', 'kalos'): 18}
 POKEMON_LABEL_RE = re.compile(r'(?i)^pok[eé]mon(?:\s+the\s+series)?\s*:?\s+(.*?\S)\s*\b(?:v|vol\.?|volume|d|dis[ck])\s*(\d{1,2})$')
 
 
+# The VIZ Indigo League set (season 1) prints only 'Pokemon Disc 1': no season name or number. Every other set seen
+# so far names its season, so a bare 'Pokemon Disc N' is Indigo League (Dec 11, 2026).
+POKEMON_DISC_ONLY_RE = re.compile(r'(?i)^pok[eé]mon\s+(?:d|dis[ck])\s*(\d{1,2})$')
+
+
 def label_alias(label):
     """{'name', 'season', 'disc'} for a label written in a publisher's code or with only a Pokémon season's name, or None."""
     label = clean_label(label)
     m = VIZ_RE.match(re.sub(r'[_\s]+', ' ', label).strip())
     if m:
         return {'name': 'Pokemon', 'season': VIZ_POKEMON[m.group(1).upper()], 'disc': int(m.group(2))}
+    m = POKEMON_DISC_ONLY_RE.match(re.sub(r'[_\s]+', ' ', label).strip())
+    if m:
+        return {'name': 'Pokemon', 'season': 1, 'disc': int(m.group(1))}
     m = POKEMON_LABEL_RE.match(re.sub(r'[_\s]+', ' ', label).strip())
     if m:
         season = POKEMON_LABEL_NAMES.get(tuple(_words(m.group(1))))

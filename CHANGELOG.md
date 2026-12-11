@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.3] - 2026-12-11
+
+### Fixed
+- Pokémon Indigo League discs, which read only "Pokemon Disc 1", are now known as season 1 discs. Before, Rip Station didn't know which season they were, so it took each of the disc's three videos (three episodes each) for a single episode. Now they're cut into their 9 episodes like the other Pokémon sets.
+
 ## [24.14.2] - 2026-12-09
 
 ### Fixed
