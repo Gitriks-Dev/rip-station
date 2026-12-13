@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2210,6 +2210,7 @@ def set_episodes():
                     row['ep'] = ', '.join(('S%02dE%02d' % (ctx['season'], e)) if k == 0 else 'E%02d' % e for k, e in enumerate(mine))
                     row['epName'] = ' / '.join(names)
                 d['epRange'] = 'Episodes %s' % ep_list_text(got[1])
+                d['discNo'] = got[0]                      # the page shows 'season 1, disc 7' even if the label says 8
                 d['epNote'] = ('This is disc %d of the set (its label says disc %s).' % (got[0], ctx['disc'])) if got[0] != ctx['disc'] else ''
                 add_event('info', 'This disc holds season %d %s' % (ctx['season'], d['epRange'].lower()))
                 EP['ctx'] = None

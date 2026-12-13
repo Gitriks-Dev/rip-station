@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.1] - 2026-12-13
+
+### Fixed
+- While ripping Indigo League disc 7, the page now says "season 1, disc 7" even though the disc's own label says disc 8.
+
 ## [24.15.0] - 2026-12-13
 
 ### Fixed

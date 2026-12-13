@@ -38,6 +38,22 @@ check('disc 2 by its label', rs.set_disc_episodes('Pokemon', 1, 2, 9, set(sets[1
 check('other seasons count on as before', rs.set_disc_episodes('Pokemon', 2, 1, 9, set()), None)
 check('other shows count on as before', rs.set_disc_episodes('Some Show', 1, 2, 9, set()), None)
 
+# While ripping, the page shows the set's disc number, not the label's
+sd0 = os.path.join(rs.TV, 'Pokemon', 'Season 01')
+os.makedirs(sd0)
+for e in sorted(done6):
+    open(os.path.join(sd0, 'Pokemon - S01E%02d - 480p DVD.mkv' % e), 'w').write('x')
+rows = [{}, {}, {}]
+rs.S['disc'] = {'discNo': 8}
+rs.EP['ctx'] = {'show': 'Pokemon', 'season': 1, 'disc': 8, 'rows': rows, 'parts': [3, 3, 3], 'names': {'1|52': 'Princess vs. Princess'}}
+rs.set_episodes()
+check('page: disc number', rs.S['disc']['discNo'], 7)
+check('page: episodes', (rs.S['disc']['epRange'], rows[0]['ep']), ('Episodes 52-53, 58-64', 'S01E52, E53, E58'))
+check('page: note', rs.S['disc']['epNote'], 'This is disc 7 of the set (its label says disc 8).')
+for f in os.listdir(sd0):
+    os.remove(os.path.join(sd0, f))
+os.rmdir(sd0)
+
 # Filing 'Pokemon Disc 8' (really disc 7) after discs 1-6 are on the NAS with the right numbers
 sd = os.path.join(rs.TV, 'Pokemon', 'Season 01')
 os.makedirs(sd)
