@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.14.5] - 2026-12-12
+
+### Removed
+- Rip Station no longer changes season posters in Jellyfin. Before, it gave every Pokémon season its DVD cover as the poster once, which could replace one you'd picked yourself. Now the posters are all yours to choose in Jellyfin. The DVD covers still show in Library > TV Shows.
+
 ## [24.14.4] - 2026-12-11
 
 ### Fixed

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Pokémon seasons in Jellyfin get the poster of their VIZ DVD set (the same cover as in Library > TV Shows), once each.
-Other shows are left alone. Run: python3 tests/test_jellyfin_covers.py"""
+"""Since 24.14.5 Rip Station never sets season posters in Jellyfin (they're picked by hand), even for Pokémon seasons
+that have a DVD cover. Run: python3 tests/test_jellyfin_covers.py"""
 import base64, json, os, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -60,16 +60,11 @@ for n in (2, 9):
 with open(os.path.join(data, 'posters', 'jf-%s.jpg' % S9), 'wb') as f:      # the Library's copy of Jellyfin's old poster
     f.write(b'old')
 
-check('two seasons get their cover', rs.jf_cover_seasons(), 2)
-check('posted to seasons 2 and 9 only', sorted(p[0] for p in posted), ['/Items/%s/Images/Primary' % S2, '/Items/%s/Images/Primary' % S9])
-check('the picture is sent base64-encoded as a JPEG', (posted[0][1], base64.b64decode(posted[0][2]) == cover), ('image/jpeg', True))
-check('with the Jellyfin login', 'Token="T"' in posted[0][3], True)
-check('the Library forgets the old poster', os.path.exists(os.path.join(data, 'posters', 'jf-%s.jpg' % S9)), False)
-check('remembered', json.load(open(os.path.join(data, 'jellyfin-covers.json'))), {S2: 2, S9: 9})
-posted.clear()
-check('once only: a poster changed later in Jellyfin stays', (rs.jf_cover_seasons(), posted), (0, []))
-rs.jf_save({'token': '', 'uid': 'U1'})
-check('not connected: nothing', rs.jf_cover_seasons(), 0)
+rs.jf_season_jobs()
+check('no poster is sent to Jellyfin', [p[0] for p in posted if '/Images/' in p[0]], [])
+check('the cover-setting job is gone', hasattr(rs, 'jf_cover_seasons'), False)
+check('the Library keeps its copy of the Jellyfin poster', os.path.exists(os.path.join(data, 'posters', 'jf-%s.jpg' % S9)), True)
+check('the DVD covers stay for Library > TV Shows', rs.season_cover_file(2) is not None, True)
 
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)
