@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.14.5'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2110,6 +2110,43 @@ def season_dir_state(show_name, season):
     return folder, max_ep
 
 
+
+# VIZ's Indigo League set (season 1, 9 discs, 78 episodes) leaves out 18, 35, 38 and 65 and puts 52-57 out of order, so
+# its discs can't be numbered by counting on from the last episode on the NAS. Episode numbers are TVmaze's (= Jellyfin's).
+# Disc 7 is labelled 'Pokemon Disc 8' (Dec 12, 2026), so a disc is matched by its episode count, not only its label.
+POKEMON_DISC_EPISODES = {1: {
+    1: list(range(1, 10)), 2: list(range(10, 18)) + [19], 3: list(range(20, 28)), 4: list(range(28, 35)) + [36, 37],
+    5: list(range(39, 48)), 6: [48, 49, 50, 51, 54, 55, 56, 57], 7: [52, 53] + list(range(58, 65)),
+    8: list(range(66, 74)), 9: list(range(74, 83))}}
+
+
+def season_eps_on_nas(show_name, season):
+    """Episode numbers already in that season's folder on the NAS."""
+    folder = find_folder(TV, show_name)
+    have = set()
+    if folder:
+        sd = os.path.join(TV, folder, 'Season %02d' % season)
+        if os.path.isdir(sd):
+            for f in os.listdir(sd):
+                m = re.search(r'(?i)S\d+E(\d+)(?:-E?(\d+))?', f) if f.lower().endswith('.mkv') else None
+                if m:
+                    have.update(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    return have
+
+
+def set_disc_episodes(show_name, season, disc, count, have=None):
+    """(disc number, [episode numbers]) for a season set whose discs aren't in plain episode order, or None.
+    The labelled disc if it holds `count` episodes none of which are on the NAS yet, else the first such disc."""
+    sets = POKEMON_DISC_EPISODES.get(season) if is_pokemon(show_name) else None
+    if not sets:
+        return None
+    if have is None:
+        have = season_eps_on_nas(show_name, season)
+    free = [n for n in sorted(sets) if len(sets[n]) == count and not have & set(sets[n])]
+    if disc in free:
+        return disc, sets[disc]
+    return (free[0], sets[free[0]]) if free else None
+
 def episode_parts(durs):
     """How many episodes each title holds (multi-part titles are 2x, 3x, 4x the shortest one)."""
     base = min(durs) if durs else 0
@@ -2144,6 +2181,17 @@ WORKERS = {'rip': {'alive': False, 'crash': ''}, 'copy': {'alive': False, 'crash
 EP = {'ctx': None, 'last': 0.0}
 
 
+def ep_list_text(eps):
+    """'52-53, 58-64' for [52, 53, 58, ..., 64]."""
+    runs = []
+    for e in sorted(eps):
+        if runs and e == runs[-1][1] + 1:
+            runs[-1][1] = e
+        else:
+            runs.append([e, e])
+    return ', '.join('%d-%d' % (a, b) if b > a else '%d' % a for a, b in runs)
+
+
 def set_episodes():
     """Works out which episodes the titles on this disc are: continue after the last episode on the NAS."""
     ctx = EP['ctx']
@@ -2152,6 +2200,20 @@ def set_episodes():
         return
     try:
         start = None
+        if is_pokemon(ctx['show']) and ctx['season'] in POKEMON_DISC_EPISODES and not (SORT_Q.qsize() or C.get('job')):
+            got = set_disc_episodes(ctx['show'], ctx['season'], ctx['disc'], sum(ctx['parts']))
+            if got:
+                eps = list(got[1])
+                for row, n in zip(ctx['rows'], ctx['parts']):
+                    mine, eps = eps[:n], eps[n:]
+                    names = [x for x in (ctx['names'].get('%d|%d' % (ctx['season'], e)) for e in mine) if x]
+                    row['ep'] = ', '.join(('S%02dE%02d' % (ctx['season'], e)) if k == 0 else 'E%02d' % e for k, e in enumerate(mine))
+                    row['epName'] = ' / '.join(names)
+                d['epRange'] = 'Episodes %s' % ep_list_text(got[1])
+                d['epNote'] = ('This is disc %d of the set (its label says disc %s).' % (got[0], ctx['disc'])) if got[0] != ctx['disc'] else ''
+                add_event('info', 'This disc holds season %d %s' % (ctx['season'], d['epRange'].lower()))
+                EP['ctx'] = None
+                return
         if ctx['disc'] == 1:
             start = 1
         else:
@@ -4223,20 +4285,25 @@ def sort_disc(stage, meta, job):
         ep = start
         parts = episode_parts([f['dur'] for f in files])
         poke = is_pokemon(show_name)                  # Pokémon DVD episodes go in the Pokémon Queue to be upscaled
+        got = set_disc_episodes(show_name, season, info['disc'], sum(parts))
+        order = list(got[1]) if got else list(range(start, start + sum(parts)))
         queued = 0
         for f, n in zip(files, parts):
             sd = poke and is_sd_file(os.path.join(stage, f['name']), meta)
             tag = DVD_TAG if sd else ''
+            mine, order = order[:n], order[n:]
             if n >= 2:
-                dest = os.path.join(season_dir, '%s - S%02dE%02d-E%02d%s.mkv' % (show_name, season, ep, ep + n - 1, tag))
+                dest = os.path.join(season_dir, '%s - S%02dE%02d-E%02d%s.mkv' % (show_name, season, mine[0], mine[-1], tag))
             else:
-                dest = os.path.join(season_dir, '%s - S%02dE%02d%s.mkv' % (show_name, season, ep, tag))
+                dest = os.path.join(season_dir, '%s - S%02dE%02d%s.mkv' % (show_name, season, mine[0], tag))
             move_verified(os.path.join(stage, f['name']), dest, TV, job)
             if sd and up_add(dest):
                 queued += 1
             ep += n
         if queued:
             add_event('info', '%d %s added to the Pokémon Queue to be upscaled to 1080p on the PC' % (queued, 'episode' if queued == 1 else 'episodes'), 'copy')
+        if got:
+            return '%s season %d: added episodes %s (disc %d of the set)' % (show_name, season, ep_list_text(got[1]), got[0])
         return '%s season %d: added episodes %d-%d' % (show_name, season, start, ep - 1)
     if meta.get('twoDisc'):
         return file_two_disc(stage, meta, files, job)
@@ -4662,6 +4729,82 @@ def dv_convert(name):
         C.update(phase='idle', job=None)
 
 
+def renumber_season(arg):
+    """'Show|season|old:new,old:new': gives filed single-episode files new episode numbers (DVD and upscaled files
+    alike), and the Pokémon Queue follows. Every rename is planned and checked before the first one, and done through
+    a temporary name, so numbers can move up or down past each other. Nothing is deleted."""
+    try:
+        show, season, pairs = arg.split('|', 2)
+        season = int(season)
+        moves = {}
+        for pr in pairs.split(','):
+            a, b = pr.split(':')
+            if int(a) != int(b):
+                moves[int(a)] = int(b)
+    except Exception:
+        return add_event('warn', "Renumbering: couldn't read '%s' (want 'Show|season|old:new,...')" % arg, 'copy')
+    folder = find_folder(TV, show)
+    sd = os.path.join(TV, folder, 'Season %02d' % season) if folder else None
+    if not sd or not os.path.isdir(sd):
+        return add_event('warn', 'Renumbering: no season %d folder for %s' % (season, show), 'copy')
+    rx = re.compile(r'(?i)^(.*\bS%02dE)(\d+)(\b(?!-E?\d).*\.mkv)$' % season)
+    plan = []                                         # (old file name, new file name)
+    for f in sorted(os.listdir(sd)):
+        m = rx.match(f)
+        if m and int(m.group(2)) in moves:
+            plan.append((f, '%s%02d%s' % (m.group(1), moves[int(m.group(2))], m.group(3))))
+    olds = set(a for a, _ in plan)
+    clash = [b for _, b in plan if os.path.exists(os.path.join(sd, b)) and b not in olds]
+    if clash or len(set(b for _, b in plan)) != len(plan):
+        return add_event('error', 'Renumbering %s season %d stopped before changing anything: %s would be overwritten'
+                         % (show, season, ', '.join(clash) or 'two files'), 'copy')
+    rel_of = lambda f: os.path.relpath(os.path.join(sd, f), TV).replace(os.sep, '/')
+    with UP_LOCK:
+        busy = [it['label'] for it in up_data()['items'] if it['status'] in ('working', 'filing', 'linking')
+                and nfc(it['rel']) in set(nfc(rel_of(a)) for a, _ in plan)]
+        if busy:
+            return add_event('warn', 'Renumbering waits: the PC is upscaling %s right now. Try again when it is done.' % ', '.join(busy), 'copy')
+        tmp = [(a, b, '.renumber-%d-%s' % (i, b)) for i, (a, b) in enumerate(plan)]
+        for a, _b, t in tmp:
+            os.rename(os.path.join(sd, a), os.path.join(sd, t))
+        for _a, b, t in tmp:
+            os.rename(os.path.join(sd, t), os.path.join(sd, b))
+        newrel = {nfc(rel_of(a)): rel_of(b) for a, b in plan}
+        relink = []
+        for it in up_data()['items']:
+            r = newrel.get(nfc(it['rel']))
+            if not r:
+                continue
+            it['rel'] = r
+            it['label'] = up_label(r)
+            it['id'] = hashlib.sha1(nfc(r).encode('utf-8')).hexdigest()[:12]
+            if it.get('out'):
+                it['out'] = up_upscaled_name(r)
+            if it['status'] == 'done':
+                relink.append(dict(it))
+        up_save()
+    add_event('ok', 'Renumbered %d file(s) of %s season %d (%s)' % (len(plan), show, season,
+              ', '.join('E%02d to E%02d' % kv for kv in sorted(moves.items()))), 'copy')
+    after_filed()
+
+    def link_again():                                 # Jellyfin made new episodes: show DVD + upscale as one again
+        left = [it for it in relink if os.path.exists(os.path.join(TV, up_upscaled_name(it['rel'])))]
+        for n in range(UP_LINK_TRIES):
+            if not left:
+                return
+            time.sleep(UP_LINK_WAIT)
+            for it in list(left):
+                try:
+                    if up_merge(it['rel'], up_upscaled_name(it['rel'])) in ('merged', 'nojf'):
+                        left.remove(it)
+                except Exception:
+                    pass
+        if left:
+            add_event('warn', 'After renumbering, Jellyfin still shows two entries for %s. Use Group Versions on them in Jellyfin.'
+                      % ', '.join(it['label'] for it in left), 'app')
+    if relink:
+        threading.Thread(target=link_again, daemon=True, name='renumber-link').start()
+
 def copy_loop():
     # anything ripped but not filed before a restart: retry it once at startup
     for st in stage_dirs():
@@ -4683,6 +4826,8 @@ def copy_loop():
                 except Exception as e:
                     C['error'] = {'text': 'Apple TV version of %s: %s' % (c[1], e), 'at': now_str()}
                     add_event('error', "Could not make the Apple TV version of '%s': %s (the original is untouched)" % (c[1], e), 'copy')
+            elif isinstance(c, tuple) and c[0] == 'renumber':
+                renumber_season(c[1])
             elif c == 'twodisc-release':
                 two_release()
             elif c == 'retry-review':
@@ -6529,6 +6674,8 @@ def handle_cmd(name, arg):
         COPY_CMDS.put(('move-home', arg))
     elif name == 'movie-to-tv' and arg:
         COPY_CMDS.put(('movie-to-tv', arg))
+    elif name == 'renumber' and arg:
+        COPY_CMDS.put(('renumber', arg))
     elif name == 'dv-convert' and arg:
         COPY_CMDS.put(('dv-convert', arg))
     elif name == 'cancel-copy':

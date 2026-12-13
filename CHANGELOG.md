@@ -11,6 +11,15 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.0] - 2026-12-13
+
+### Fixed
+- **Indigo League discs get the right episode numbers.** VIZ's Indigo League set leaves out four episodes that were pulled from TV (18, 35, 38 and 65) and puts a few others out of order, so counting on from the last episode on the NAS gave the wrong numbers from disc 2 onwards. Rip Station now knows which episodes are on each of the 9 discs and names them to match Jellyfin.
+- Indigo League disc 7, whose label says "Disc 8", is recognised as disc 7 by how many episodes it holds. The page says so while it rips.
+
+### Added
+- A way to renumber episodes that were filed with the wrong numbers. The 480p and 1080p files move together, and the Pokémon Queue and Jellyfin follow. Nothing is deleted, and if a rename would overwrite another file, nothing is changed.
+
 ## [24.14.5] - 2026-12-12
 
 ### Removed
