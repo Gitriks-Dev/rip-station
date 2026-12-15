@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.3] - 2026-12-15
+
+### Fixed
+- **A Pokémon disc whose label the drive can't read is no longer filed as a home video.** XY disc 6 came in with no readable label, and a DVD without shop copy protection and without a label looks like one you recorded at home, so it went to Home Stuff. Rip Station now checks the name stored on the disc too: if it names a TV season (here "Pokemon The Series: XY Disc 6 ok", season 17), the disc is ripped as that show. The stray "ok" at the end of these names is also ignored now when the label is missing.
+
 ## [24.15.2] - 2026-12-15
 
 ### Fixed

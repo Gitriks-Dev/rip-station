@@ -48,5 +48,16 @@ for ep in range(8):
 starts += [t, t + 4]
 check('cut into 8 episodes', len(rs.episode_groups(starts, 10250.0) or []), 8)
 
+# XY disc 6: the drive gave no label ('DISC'), so only the name with its stray 'ok' is left
+check('XY disc 6 with no label', rs.disc_name('Pokemon The Series_ XY Disc 6 ok', 'DISC'), 'Pokemon The Series_ XY Disc 6')
+check('disc 6 is season 17, disc 6', rs.parse_label('Pokemon The Series_ XY Disc 6'), {'name': 'Pokemon', 'season': 17, 'disc': 6})
+check('a movie name keeps its last word', rs.disc_name('Toy Story 2', 'DISC'), 'Toy Story 2')
+
+# rip_any sends a label-less DVD without copy protection to Home Stuff only as a guess, which the disc's name can undo
+import inspect
+src = inspect.getsource(rs.rip_disc)
+check('rip_disc undoes a home guess for a TV season', 'home and home_guess and get_season' in src, True)
+check('rip_any passes the guess', 'home_guess=guess' in inspect.getsource(rs.rip_any), True)
+
 print('all ok' if not bad else '%d FAILED' % bad)
 sys.exit(1 if bad else 0)

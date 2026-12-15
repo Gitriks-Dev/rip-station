@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2299,12 +2299,20 @@ def disc_name(name, vol):
     """The name to go by for a disc: the name MakeMKV reads from it, or its volume label when only the label names a
     TV season. VIZ's XY disc 1 calls itself 'Pokemon The Series: XY Disc 1 ok' (a leftover word at the end), which
     names no season, so it was ripped as one 171-min movie; its label 'Pokemon The Series_ XY Disc 1' is season 17."""
-    if vol and name != vol and get_season(name) is None and get_season(vol) is not None:
+    if get_season(name) is not None:
+        return name
+    if vol and name != vol and get_season(vol) is not None:
         return vol
+    # XY disc 6 came in with no readable label ('DISC'), so only the name was left: drop the stray last word.
+    words = (name or '').split()
+    if len(words) > 2 and len(words[-1]) <= 3 and get_season(' '.join(words[:-1])) is not None:
+        return ' '.join(words[:-1])
     return name
 
 
-def rip_disc(disc_id, home=False):
+def rip_disc(disc_id, home=False, home_guess=False):
+    """home_guess: the disc only looked like a home recording (no shop copy protection and no usable label). If the
+    name MakeMKV reads from it names a TV season, it is ripped as that show instead."""
     t0 = time.time()
     minlen = HOME_MIN_LEN if home else MIN_LEN
     R.cancel = False
@@ -2344,9 +2352,12 @@ def rip_disc(disc_id, home=False):
         disc['name'] = vol
     better = disc_name(disc['name'], vol)
     if better != disc['name']:
-        add_event('info', "The disc calls itself '%s', but its label '%s' names the season, so the label is used"
-                  % (disc['name'], vol))
+        add_event('info', "The disc calls itself '%s', which names no season - going by '%s' instead" % (disc['name'], better))
         disc['name'] = better
+    if home and home_guess and get_season(disc['name']) is not None:
+        home = False
+        add_event('info', "The disc is called '%s', a TV season, so it is ripped as a TV show, not a home video"
+                  % disc['name'])
     add_event('info', "Read disc '%s': %d titles in %s" % (disc['name'], len(disc['titles']), fmt_time(secs)))
 
     plan = home_titles(disc) if home else choose_titles(disc)
@@ -3373,6 +3384,7 @@ def rip_any(did):
     if t in ('vcd', 'dvdvr', 'data'):
         return home_copy(did, cls)
     home = always or recordable
+    guess = False
     why = ''
     if recordable:
         why = 'disc you recorded yourself (%s)' % PROFILES.get(prof, 'recordable')
@@ -3383,7 +3395,7 @@ def rip_any(did):
         names_up = set(n.upper() for n in cls.get('names') or [])
         add_event('debug', 'DVD copy protection: %s' % {True: 'yes (shop DVD)', False: 'none', None: 'unknown'}[css])
         if css is False and (not home_label(vol) or recorder_label(vol) or 'VIDEO_RM' in names_up):
-            home = True
+            home = guess = True
             why = 'DVD recorded at home (no shop copy protection)'
         elif css is False:
             add_event('info', "This DVD has no shop copy protection but is labelled '%s', so it is treated as a movie. "
@@ -3391,7 +3403,7 @@ def rip_any(did):
     if home:
         add_event('info', 'This is a %s, so it goes to Home Stuff' % why)
     try:
-        return rip_disc(did, home=home)
+        return rip_disc(did, home=home, home_guess=guess)
     except RuntimeError as e:
         if "couldn't read the disc" in str(e) and (recordable or t == 'unknown'):
             raise RuntimeError(str(e).rstrip() + ' ' + FINALIZE_HINT)
