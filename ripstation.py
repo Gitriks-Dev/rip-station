@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2295,6 +2295,15 @@ def clear_partials(stage):
     return gone
 
 
+def disc_name(name, vol):
+    """The name to go by for a disc: the name MakeMKV reads from it, or its volume label when only the label names a
+    TV season. VIZ's XY disc 1 calls itself 'Pokemon The Series: XY Disc 1 ok' (a leftover word at the end), which
+    names no season, so it was ripped as one 171-min movie; its label 'Pokemon The Series_ XY Disc 1' is season 17."""
+    if vol and name != vol and get_season(name) is None and get_season(vol) is not None:
+        return vol
+    return name
+
+
 def rip_disc(disc_id, home=False):
     t0 = time.time()
     minlen = HOME_MIN_LEN if home else MIN_LEN
@@ -2333,6 +2342,11 @@ def rip_disc(disc_id, home=False):
         raise RuntimeError("MakeMKV couldn't read the disc. " + why)
     if not disc['name']:
         disc['name'] = vol
+    better = disc_name(disc['name'], vol)
+    if better != disc['name']:
+        add_event('info', "The disc calls itself '%s', but its label '%s' names the season, so the label is used"
+                  % (disc['name'], vol))
+        disc['name'] = better
     add_event('info', "Read disc '%s': %d titles in %s" % (disc['name'], len(disc['titles']), fmt_time(secs)))
 
     plan = home_titles(disc) if home else choose_titles(disc)

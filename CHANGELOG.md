@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.2] - 2026-12-15
+
+### Fixed
+- **Pokémon XY discs are ripped as episodes, not as a movie.** XY disc 1 calls itself "Pokemon The Series: XY Disc 1 ok", and the stray "ok" at the end hid the season, so Rip Station took the disc's one long video for a movie called "Pokemon The". When the disc's own name doesn't say the season but its label does, Rip Station now goes by the label, so the disc is season 17 and its long video is cut into its episodes.
+
 ## [24.15.1] - 2026-12-13
 
 ### Fixed
