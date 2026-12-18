@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.5] - 2026-12-18
+
+### Fixed
+- **Movies play their surround sound first.** Many DVDs list a stereo track before the 5.1 one, and Jellyfin played that stereo track by default (Face/Off did). Rip Station now makes the best surround track in the same language the one that plays first, leaving commentary tracks alone. Movies already on the NAS are checked once after the update, and any that started in stereo are switched; nothing else in the files changes.
+
 ## [24.15.4] - 2026-12-18
 
 ### Fixed

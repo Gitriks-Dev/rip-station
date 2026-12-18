@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.4'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.5'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -4263,6 +4263,7 @@ def file_two_disc(stage, meta, files, job):
         chs = (len(ia.get('chapters', [])), len(ib.get('chapters', [])), len(nj.get('chapters', [])))
         own_like(out, MOVIES)
         job['baseBytes'] = 0
+        default_to_surround(out)
         move_verified(out, dest, MOVIES, job)
         job['pct'] = 100
         add_event('ok', "Joined '%s': %s + %s = %s%s (%s)" % (base, fmt_time(da / 1e9), fmt_time(db / 1e9), fmt_time(nd / 1e9),
@@ -4362,6 +4363,7 @@ def sort_disc(stage, meta, job):
     leaf = base + (' - %s' % edition if edition else '') + '.mkv'
     if os.path.exists(os.path.join(MOVIES, folder, leaf)):
         raise RuntimeError('Already on the NAS: ' + os.path.join(folder, leaf))
+    default_to_surround(os.path.join(stage, main['name']))
     move_verified(os.path.join(stage, main['name']), os.path.join(MOVIES, folder, leaf), MOVIES, job)
     return 'Added movie: ' + ID_TAG_RE.sub('', folder)
 
@@ -4580,6 +4582,85 @@ def mkv_json(path):
     if rc not in (0, 1):
         raise RuntimeError('mkvmerge could not read %s' % os.path.basename(path))
     return json.loads(out[out.index('{'):])
+
+
+AUDIO_CODEC_RANK = (('truehd', 9), ('dts-hd master', 8), ('flac', 8), ('pcm', 8), ('e-ac-3', 6), ('eac3', 6), ('dts', 5),
+                    ('ac-3', 3), ('ac3', 3))
+
+
+def audio_rank(t):
+    """How good a sound track is, from mkvmerge -J: more speakers first, then the better codec."""
+    p = t.get('properties') or {}
+    codec = (t.get('codec') or '').lower()
+    return (int(p.get('audio_channels') or 0), next((r for n, r in AUDIO_CODEC_RANK if n in codec), 1))
+
+
+def is_commentary(t):
+    p = t.get('properties') or {}
+    return bool(p.get('flag_commentary')) or 'comment' in (p.get('track_name') or '').lower()
+
+
+def surround_fix(info):
+    """DVDs often list a stereo track first, and MakeMKV marks the first track as the default, so Jellyfin plays
+    stereo though 5.1 is there. Returns (number of the audio track to make the default, 1 = first), or None when
+    the default is fine: only a same-language, non-commentary track with more speakers takes over."""
+    audio = [t for t in info.get('tracks') or [] if t.get('type') == 'audio']
+    if len(audio) < 2:
+        return None
+    cur = next((i for i, t in enumerate(audio) if (t.get('properties') or {}).get('default_track')), 0)
+    lang = (audio[cur].get('properties') or {}).get('language') or 'und'
+    same = [i for i, t in enumerate(audio) if ((t.get('properties') or {}).get('language') or 'und') == lang
+            and not is_commentary(t)]
+    if not same:
+        return None
+    best = max(same, key=lambda i: (audio_rank(audio[i]), -i))
+    if best == cur or audio_rank(audio[best])[0] <= audio_rank(audio[cur])[0]:
+        return None
+    return best + 1
+
+
+def default_to_surround(path, where='copy'):
+    """Makes the best surround track the default one in a finished movie file. Changes only the tracks' flags."""
+    if not shutil.which('mkvpropedit') or not path.lower().endswith('.mkv'):
+        return False
+    try:
+        info = mkv_json(path)
+        n = surround_fix(info)
+        if not n:
+            return False
+        audio = [t for t in info.get('tracks') or [] if t.get('type') == 'audio']
+        cmd = ['mkvpropedit', path]
+        for i in range(1, len(audio) + 1):
+            cmd += ['--edit', 'track:a%d' % i, '--set', 'flag-default=%d' % (i == n)]
+        rc, out = run_proc(cmd, 300)
+        if rc not in (0, 1):
+            raise RuntimeError((out or '').strip()[-200:])
+        p = audio[n - 1].get('properties') or {}
+        add_event('info', '%s: %s is now the sound that plays first' % (
+            os.path.basename(path), p.get('track_name') or '%d channels' % (p.get('audio_channels') or 0)), where)
+        return True
+    except Exception as e:
+        add_event('debug', "Couldn't set the default sound of %s (%s)" % (os.path.basename(path), e), where)
+        return False
+
+
+def surround_sweep():
+    """Once: movies already on the NAS that play stereo first though they have surround (24.15.4)."""
+    mark = os.path.join(DATA, 'surround-sweep-done')
+    if os.path.exists(mark) or not shutil.which('mkvpropedit') or not os.path.isdir(MOVIES):
+        return
+    fixed = 0
+    for d in sorted(os.listdir(MOVIES)):
+        full = os.path.join(MOVIES, d)
+        if d.startswith(('.', '#', '@')) or not os.path.isdir(full):
+            continue
+        for f in sorted(os.listdir(full)):
+            if f.lower().endswith('.mkv') and os.path.isfile(os.path.join(full, f)):
+                fixed += default_to_surround(os.path.join(full, f), 'app')
+    open(mark, 'w').write(now_str() + ' fixed %d\n' % fixed)
+    if fixed:
+        add_event('ok', '%d movie(s) now play their surround sound first' % fixed, 'app')
+        jf_refresh()
 
 
 def dv_default_duration(ns):
@@ -7028,6 +7109,7 @@ def main():
     threading.Thread(target=snapshot_loop, daemon=True, name='snapshot').start()
     threading.Thread(target=self_check, daemon=True, name='selfcheck').start()
     name_seasons_later((30,))                      # seasons added while Rip Station was off
+    threading.Thread(target=surround_sweep, daemon=True, name='surround').start()
     class QuietServer(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
             # a phone or browser dropping its connection is normal - don't fill the log with it
