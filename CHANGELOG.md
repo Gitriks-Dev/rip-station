@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.15.4] - 2026-12-18
+
+### Fixed
+- **A movie you pick on the page now always shows as that movie in Jellyfin.** Face/Off was filed as "FaceOff (1997)" because the slash was dropped, and Jellyfin matched that name to a different 1997 film (Mighty Ducks: The First Face-Off). Now a slash between words becomes a space ("Face Off"), and when you pick a movie from the "Not this movie?" list its folder also carries the film's TMDB number (for example "Face Off (1997) [tmdbid-754]"), so Jellyfin knows exactly which film it is. The file inside keeps the plain name.
+
 ## [24.15.3] - 2026-12-15
 
 ### Fixed

@@ -38,7 +38,12 @@ check('out 3 months', rs.on_disc_yet({'PremiereDate': '2026-09-01'}, today), Tru
 check('no date, older year', rs.on_disc_yet({'ProductionYear': 2019}, today), True)
 
 check('folder name', rs.title_name('The Hunger Games: Mockingjay – Part 1'), 'The Hunger Games - Mockingjay - Part 1')
-check('folder name bad chars', rs.title_name('What/If? <Movie>'), 'WhatIf Movie')
+check('folder name bad chars', rs.title_name('What/If? <Movie>'), 'What If Movie')
+check('slash between words', rs.title_name('Face/Off'), 'Face Off')
+check('id tag', rs.id_tag({'name': 'Face Off', 'tmdb': '754'}), ' [tmdbid-754]')
+check('no id tag without a tmdb id', rs.id_tag({'name': 'Face Off', 'tmdb': ''}), '')
+check('no id tag without a pick', rs.id_tag(None), '')
+check('id tag ignored when matching folders', rs.norm('Face Off (1997) [tmdbid-754]'), rs.norm('Face Off'))
 
 # Filing with your pick: the disc label says only 'MOCKINGJAY', the pick names it
 stage = os.path.join(movies, rs.STAGE_DIR, 'MOCKINGJAY')
@@ -50,6 +55,19 @@ msg = rs.sort_disc(stage, meta, {'baseBytes': 0, 'totalBytes': 5, 'doneBytes': 0
 want = 'The Hunger Games - Mockingjay - Part 1 (2014)'
 check('filed by pick', os.path.isfile(os.path.join(movies, want, want + '.mkv')), True)
 check('filed message', msg, 'Added movie: ' + want)
+
+# Face/Off (Dec 18, 2026): picked on the page, it was filed as 'FaceOff (1997)' and Jellyfin matched
+# 'Mighty Ducks the Movie: The First Face-Off' (1997). The folder now keeps the space and carries the TMDB id.
+stage = os.path.join(movies, rs.STAGE_DIR, 'FACEOFF')
+os.makedirs(stage)
+open(os.path.join(stage, 't00.mkv'), 'w').write('movie')
+meta = {'label': 'FACEOFF', 'kind': 'Movie', 'files': [{'name': 't00.mkv', 'dur': 8300, 'id': 0}],
+        'pick': {'name': 'Face/Off', 'year': 1997, 'tmdb': '754'}}
+msg = rs.sort_disc(stage, meta, {'baseBytes': 0, 'totalBytes': 5, 'doneBytes': 0, 'done': []})
+check('Face/Off filed with its TMDB id', os.path.isfile(os.path.join(movies, 'Face Off (1997) [tmdbid-754]', 'Face Off (1997).mkv')), True)
+check('Face/Off message', msg, 'Added movie: Face Off (1997)')
+check('Face/Off folder found again', rs.find_folder(movies, 'Face Off', 1997), 'Face Off (1997) [tmdbid-754]')
+check('Face/Off in the folder list', [x for x in rs.folder_library() if x['name'] == 'Face Off'][0]['year'], 1997)
 
 # Picking for the disc in the drive
 rs.S['phase'] = 'ripping'

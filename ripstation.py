@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.15.4'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -483,10 +483,14 @@ def named_season(label):
     return None
 
 
+# '[tmdbid-754]' at the end of a movie folder tells Jellyfin exactly which film it is (no guessing by name)
+ID_TAG_RE = re.compile(r'\s*\[(?:tmdbid|imdbid|tvdbid)-[^\]]*\]', re.I)
+
+
 def norm(s):
     """Folder-matching key: lower-case letters and digits, accents removed ('Pokémon' == 'Pokemon'), no (year)."""
     import unicodedata
-    s = unicodedata.normalize('NFKD', re.sub(r'\(\d{4}\)', '', s or ''))
+    s = unicodedata.normalize('NFKD', re.sub(r'\(\d{4}\)', '', ID_TAG_RE.sub('', s or '')))
     return re.sub(r'[^a-z0-9]', '', ''.join(c for c in s if not unicodedata.combining(c)).lower())
 
 
@@ -500,7 +504,7 @@ def find_folder(root, name, year=None):
         full = os.path.join(root, d)
         if d.startswith('.') or d.startswith('#') or not os.path.isdir(full) or norm(d) != n:
             continue
-        m = re.search(r'\((\d{4})\)\s*$', d)
+        m = re.search(r'\((\d{4})\)\s*$', ID_TAG_RE.sub('', d))
         if year and m and int(m.group(1)) != int(year):
             continue
         for _r, _d, files in os.walk(full):
@@ -1912,8 +1916,15 @@ def title_name(s):
     """A film's title as a folder name: 'The Hunger Games: Mockingjay – Part 1' -> 'The Hunger Games - Mockingjay - Part 1'."""
     s = (s or '').replace('–', '-').replace('—', '-').replace('’', "'")
     s = re.sub(r'\s*:\s*', ' - ', s)
+    s = re.sub(r'(?<=\w)/(?=\w)', ' ', s)                       # 'Face/Off' -> 'Face Off', not 'FaceOff'
     s = re.sub(r'[\\/*?"<>|\x00-\x1f]', '', s)
     return re.sub(r'\s+', ' ', s).strip(' -.')
+
+
+def id_tag(pick):
+    """' [tmdbid-754]' for a film you picked on the page, so Jellyfin can't match it to a look-alike title. '' otherwise."""
+    t = re.sub(r'\D', '', str((pick or {}).get('tmdb') or ''))[:12]
+    return ' [tmdbid-%s]' % t if t and pick.get('name') else ''
 
 
 def picks_load():
@@ -4211,7 +4222,7 @@ def file_two_disc(stage, meta, files, job):
     da = (ia.get('container', {}).get('properties', {}) or {}).get('duration') or 0
     db = (ib.get('container', {}).get('properties', {}) or {}).get('duration') or 0
     base = '%s (%d)' % (name, int(year)) if year else name
-    folder = find_folder(MOVIES, name, year) or base
+    folder = find_folder(MOVIES, name, year) or (base + id_tag(pick if pick and pick.get('name') else None))
     leaf = base + (' - %s' % edition if edition else '') + '.mkv'
     dest = os.path.join(MOVIES, folder, leaf)
     if os.path.exists(dest):
@@ -4344,16 +4355,15 @@ def sort_disc(stage, meta, job):
     existing = find_folder(MOVIES, name, year)        # a remake from another year is a different film
     if existing and not edition:
         raise RuntimeError('A folder for this movie already exists on the NAS: ' + existing)
-    folder = name
+    base = name
     if year:
-        folder = '%s (%d)' % (folder, year)           # the year keeps Jellyfin from mixing up look-alike titles
-    folder = existing or folder
-    leaf = (folder if not existing else name + (' (%d)' % year if year else '')) + \
-        (' - %s' % edition if edition else '') + '.mkv'
+        base = '%s (%d)' % (base, year)               # the year keeps Jellyfin from mixing up look-alike titles
+    folder = existing or (base + id_tag(pick))
+    leaf = base + (' - %s' % edition if edition else '') + '.mkv'
     if os.path.exists(os.path.join(MOVIES, folder, leaf)):
         raise RuntimeError('Already on the NAS: ' + os.path.join(folder, leaf))
     move_verified(os.path.join(stage, main['name']), os.path.join(MOVIES, folder, leaf), MOVIES, job)
-    return 'Added movie: ' + folder
+    return 'Added movie: ' + ID_TAG_RE.sub('', folder)
 
 
 def read_job(stage):
@@ -5884,7 +5894,7 @@ def folder_library():
         full = os.path.join(MOVIES, n)
         if n.startswith('.') or n.startswith('@') or n.startswith('#') or not os.path.isdir(full):
             continue
-        m = re.match(r'^(.*?)\s*\((\d{4})\)$', n)
+        m = re.match(r'^(.*?)\s*\((\d{4})\)$', ID_TAG_RE.sub('', n))
         try:
             added = os.path.getmtime(full)
         except Exception:
