@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.18.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.18.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1034,6 +1034,29 @@ def movie_set(disc):
     return sorted(longs, key=lambda x: x['id'])
 
 
+def season_label_films(disc):
+    """Films on a Blu-ray whose name reads like a TV season's, or None. Disc 10 of VIZ's Pokémon 24-Movie Collection
+    calls itself 'POKEMON BLACK AND WHITE DISC 1' (Black & White is a TV season) but holds the two Victini films,
+    96 minutes each; they were taken for blocks of four episodes. A Blu-ray (TV seasons here are DVDs) with two or
+    more separate titles of an hour or more and nothing episode-length is a movie disc."""
+    if get_season(disc.get('name')) is None:
+        return None
+    t = [x for x in disc.get('titles') or [] if x['dur'] >= 600]
+    if not t or not all(clip_segs(x) for x in t):
+        return None
+    if any(900 <= x['dur'] < 3600 for x in t):
+        return None
+    films = play_all_films(t)
+    if films:
+        return films
+    longs, used = [], set()
+    for x in sorted(t, key=lambda x: (-x['dur'], x['id'])):
+        if x['dur'] >= 3600 and used.isdisjoint(x['segs']):
+            longs.append(x)
+            used.update(x['segs'])
+    return sorted(longs, key=lambda x: x['id']) if len(longs) >= 2 else None
+
+
 def play_all_films(t):
     """Case 1 of movie_set: the films a 'play them all' title is made of, or None."""
     if len(t) < 3:
@@ -1216,6 +1239,9 @@ def choose_titles(disc):
     if plan:                                # Tom and Jerry: each cartoon short (or extra) on its own
         return plan
     t = disc['titles']
+    films = season_label_films(disc)
+    if films:                               # a movie disc whose name reads like a TV season's
+        return {'type': 'Movie', 'titles': films, 'coverage': None, 'movies': True}
     blocks = episode_blocks(disc)
     if blocks:                              # videos of several episodes each: rip them all and cut each one up
         return {'type': 'TV show', 'titles': blocks, 'coverage': None, 'split': True}

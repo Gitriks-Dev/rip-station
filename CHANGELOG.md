@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.18.1] - 2026-12-20
+
+### Fixed
+- **A movie disc whose name looks like a TV season's** is ripped as movies again. Disc 10 of the Pokémon movie set calls itself "Pokémon Black and White Disc 1", so its two Victini movies were taken for eight episodes of the Black & White season. A Blu-ray with only movie-length videos is now treated as a movie disc, with a Pick button for each movie.
+
 ## [24.18.0] - 2026-12-20
 
 ### Added
