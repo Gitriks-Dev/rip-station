@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.16.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.16.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -991,12 +991,51 @@ def clip_segs(t):
 MOVIE_SET_MIN = 45 * 60
 
 
+FILMS_RANGE_RE = re.compile(r'(?i)(?:\bm|\bmovies?\s*|\bfilms?\s*|\bvol(?:umes?|s)?\.?\s*)(\d{1,2})\s*(?:-|–|&|\+|\band\b|\bto\b)\s*m?(\d{1,2})\b')
+FILMS_WORDS_RE = re.compile(r'(?i)\b(?:double|triple)[ _-]feature\b|\b(?:[2-6]|two|three|four|five|six)[ _-](?:movies?|films?)\b')
+
+
+def films_on_label(name):
+    """How many films a disc's name says it holds: 'Pokemon Diamond and Pearl M10-11' -> 2, 'Movies 1-3 Collection'
+    -> 3, 'Double Feature' -> 0 (several, number unknown). None when the name doesn't say."""
+    name = str(name or '').replace('_', ' ')
+    m = FILMS_RANGE_RE.search(name)
+    if m:
+        n = int(m.group(2)) - int(m.group(1)) + 1
+        if 2 <= n <= 6:
+            return n
+    return 0 if FILMS_WORDS_RE.search(name) else None
+
+
 def movie_set(disc):
-    """The films of a disc that holds several, in the order the disc plays them, or None. They are titles of 45
-    minutes or more whose video is all inside the disc's longest title, share none of it with each other, and
-    together make up (almost) all of the longest title. A single film with two cuts never qualifies: its cuts share
-    their video."""
+    """The films of a disc that holds several, in the order the disc plays them, or None.
+    1. Titles of 45 minutes or more whose video is all inside the disc's longest title, share none of it with each
+       other, and together make up (almost) all of the longest title (Pokémon Movies 1-3: a title plays all three).
+       A single film with two cuts never qualifies: its cuts share their video.
+    2. No title plays them all ('Pokemon Diamond and Pearl M10-11': just a 90 and a 96-min film): two long titles
+       that share no video look exactly like two cuts of one film stored apart, so they only count as films when the
+       disc's name says it holds several ('M10-11', 'Movies 1-3', 'Double Feature')."""
     t = [x for x in disc.get('titles') or [] if x.get('segs')]
+    films = play_all_films(t)
+    if films:
+        return films
+    want = films_on_label(disc.get('name'))
+    if want is None:
+        return None
+    longs, used = [], set()
+    for x in sorted(t, key=lambda x: (-x['dur'], x['id'])):
+        if x['dur'] >= MOVIE_SET_MIN and used.isdisjoint(x['segs']):
+            longs.append(x)
+            used.update(x['segs'])
+    if want:
+        longs = longs[:want] if len(longs) >= want else []
+    if len(longs) < 2:
+        return None
+    return sorted(longs, key=lambda x: x['id'])
+
+
+def play_all_films(t):
+    """Case 1 of movie_set: the films a 'play them all' title is made of, or None."""
     if len(t) < 3:
         return None
     main = max(t, key=lambda x: (x['dur'], -x['id']))

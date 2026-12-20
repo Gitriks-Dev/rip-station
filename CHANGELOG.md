@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.16.1] - 2026-12-20
+
+### Fixed
+- **Two-movie discs without a "play all" title are ripped as two movies.** The Pokémon Diamond and Pearl M10-11 Blu-ray has just two movies (90 and 96 minutes) and no title that plays both, so Rip Station took it for one movie and ripped only the longer one. Two long titles like that can also be two cuts of the same film, so Rip Station now goes by the disc's name: when it says the disc holds several movies ("M10-11", "Movies 1-3", "Double Feature"), each one is ripped and you pick its name, as with Movies 1-3.
+
 ## [24.16.0] - 2026-12-20
 
 ### Added

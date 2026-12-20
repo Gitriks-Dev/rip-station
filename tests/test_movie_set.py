@@ -61,6 +61,24 @@ double = {'name': 'Double Feature', 'titles': [title(0, '3:05:00', 30, '7,8'), t
                                                title(2, '1:30:00', 15, '8')]}
 check('double feature', [x['id'] for x in rs.choose_titles(double)['titles']], [1, 2])
 
+# 'POKEMON MOVIE 21' on Dec 20, 2026: MakeMKV calls it 'Pokemon Diamond and Pearl M10-11'; two films and no title
+# that plays both. Only the 96-min one was ripped by 24.16.0.
+dp = {'name': 'Pokemon Diamond and Pearl M10-11', 'titles': [
+    title(0, '1:29:47', 12, '12'), title(1, '1:36:10', 12, '0'), title(2, '0:05:30', 1, '5,7')]}
+plan = rs.choose_titles(dp)
+check('M10-11: both films, in disc order', [x['id'] for x in plan['titles']], [0, 1])
+check('M10-11: several films', plan.get('movies'), True)
+# the same titles on a disc whose name says nothing: two cuts of one film kept apart, as before
+check('no hint in the name: one movie', [x['id'] for x in rs.choose_titles(dict(dp, name='Some Film'))['titles']], [1])
+for name, want in (('Pokemon Diamond and Pearl M10-11', 2), ('Pokémon Movies 1-3 Collection', 3), ('Pokemon Movie 21', None),
+                   ('Double Feature', 0), ('Two-Movie Collection', 0), ('Rocky I-IV', None), ('Mission Impossible 2', None),
+                   ('The Criterion Collection', None), ('Films 4 & 5', 2), ('Star Wars Episode 1', None)):
+    check('films on label: ' + name, rs.films_on_label(name), want)
+# the name says 2 but there are three long titles (a long documentary): the two longest
+doc = {'name': 'Some Double Feature M1-2', 'titles': [title(0, '1:40:00', 20, '1'), title(1, '1:50:00', 20, '2'),
+                                                       title(2, '0:50:00', 4, '3')]}
+check('M1-2 with a long extra: the two films', [x['id'] for x in rs.choose_titles(doc)['titles']], [0, 1])
+
 # Filing: every film needs a pick first; until then the disc waits in Needs review
 stage = os.path.join(movies, rs.STAGE_DIR, 'Pokémon Movies 1-3 Collection')
 os.makedirs(stage)
