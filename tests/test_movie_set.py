@@ -80,14 +80,16 @@ doc = {'name': 'Some Double Feature M1-2', 'titles': [title(0, '1:40:00', 20, '1
 check('M1-2 with a long extra: the two films', [x['id'] for x in rs.choose_titles(doc)['titles']], [0, 1])
 
 # 24.18.1: 'POKEMON BLACK AND WHITE DISC 1' (Black & White is a TV season) holds the two Victini films, 96 min each
-bw = {'name': 'POKEMON BLACK AND WHITE DISC 1', 'titles': [title(0, '1:35:40', 16, '00010'), title(1, '1:36:02', 16, '00020'),
-                                                          title(2, '0:02:00', 1, '00030')]}
+hd = [{1: 'Video', 19: '1920x1080'}]
+bw = {'name': 'POKEMON BLACK AND WHITE DISC 1', 'titles': [dict(title(0, '1:35:40', 16, '12'), streams=hd), dict(title(1, '1:36:02', 16, '0'), streams=hd),
+                                                          dict(title(2, '0:02:00', 1, '5'), streams=hd)]}
 plan = rs.choose_titles(bw)
 check('a season-named Blu-ray with two films: movies', (plan['type'], plan.get('movies'), [x['id'] for x in plan['titles']]), ('Movie', True, [0, 1]))
-dvd = {'name': 'Pokemon Orange Islands Disc 2', 'titles': [title(0, '1:27:00', 4, '1-3'), title(1, '1:05:00', 3, '1-4'),
-                                                          title(2, '1:27:00', 4, '1-5')]}
+sd = [{1: 'Video', 19: '720x480'}]
+dvd = {'name': 'Pokemon Orange Islands Disc 2', 'titles': [dict(title(0, '1:27:00', 4, '1-3'), streams=sd), dict(title(1, '1:05:00', 3, '1-4'), streams=sd),
+                                                          dict(title(2, '1:27:00', 4, '1-5'), streams=sd)]}
 check('a DVD season disc of episode blocks is not films', rs.season_label_films(dvd), None)
-eps = {'name': 'Some Show Season 1 Disc 1', 'titles': [title(k, '0:44:00', 5, '%05d' % k) for k in range(4)] + [title(9, '1:10:00', 5, '00099')]}
+eps = {'name': 'Some Show Season 1 Disc 1', 'titles': [dict(title(k, '0:44:00', 5, str(k)), streams=hd) for k in range(4)] + [dict(title(9, '1:10:00', 5, '9'), streams=hd)]}
 check('a Blu-ray season disc with episodes is not films', rs.season_label_films(eps), None)
 
 # Filing: every film needs a pick first; until then the disc waits in Needs review

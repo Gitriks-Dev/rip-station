@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.18.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.18.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1034,6 +1034,15 @@ def movie_set(disc):
     return sorted(longs, key=lambda x: x['id'])
 
 
+def title_height(t):
+    """The picture height of a title's video from MakeMKV's disc info (1080 for a Blu-ray, 480 for a DVD), 0 if unknown."""
+    for st in t.get('streams') or []:
+        if str(st.get(1) or st.get('1') or '').lower().startswith('video'):
+            m = re.search(r'x(\d+)', str(st.get(19) or st.get('19') or ''))
+            return int(m.group(1)) if m else 0
+    return 0
+
+
 def season_label_films(disc):
     """Films on a Blu-ray whose name reads like a TV season's, or None. Disc 10 of VIZ's Pokémon 24-Movie Collection
     calls itself 'POKEMON BLACK AND WHITE DISC 1' (Black & White is a TV season) but holds the two Victini films,
@@ -1042,7 +1051,7 @@ def season_label_films(disc):
     if get_season(disc.get('name')) is None:
         return None
     t = [x for x in disc.get('titles') or [] if x['dur'] >= 600]
-    if not t or not all(clip_segs(x) for x in t):
+    if not t or not all(title_height(x) >= 720 for x in t):
         return None
     if any(900 <= x['dur'] < 3600 for x in t):
         return None

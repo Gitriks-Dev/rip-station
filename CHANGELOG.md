@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.18.2] - 2026-12-20
+
+### Fixed
+- The 24.18.1 fix didn't catch the real Victini disc, because it looked for Blu-ray details that MakeMKV doesn't report that way. It now goes by the picture size (HD), so a Blu-ray named like a TV season that holds only movies is ripped as movies.
+
 ## [24.18.1] - 2026-12-20
 
 ### Fixed
