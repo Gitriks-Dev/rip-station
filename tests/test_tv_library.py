@@ -76,6 +76,29 @@ check('all 25 sets hold 150 discs', sum(x['discs'] for x in poke.values()), 150)
 av = lib['shows'][1]['seasons']
 check('Avatar: one season with 2 episodes and its book name', [(x['season'], x['have'], x['title']) for x in av], [(1, 2, 'Book One: Water')])
 
+# each season's picture and sound (24.17.0), from Jellyfin's episodes
+def ep(show, season, rng, *audio):
+    st = [{'Type': 'Video', 'VideoRangeType': rng}] + [{'Type': 'Audio', 'Codec': c, 'Profile': pr, 'Channels': n} for c, pr, n in audio]
+    return {'SeriesName': show, 'ParentIndexNumber': season, 'MediaStreams': st}
+ma = ('dts', 'DTS-HD MA', 6)
+eps = [ep('Avatar: The Last Airbender', 1, 'HDR10', ma), ep('Avatar: The Last Airbender', 1, 'HDR10', ma),
+       ep('Avatar: The Last Airbender', 1, 'SDR', ('ac3', '', 6)),
+       ep('Pokémon', 2, 'SDR', ('ac3', '', 2)), ep('Pokémon', 2, 'DOVIWithHDR10', ('ac3', '', 2)),
+       {'SeriesName': 'Pokémon', 'ParentIndexNumber': None, 'MediaStreams': []}]
+fm = rs.season_formats(eps)
+check('season picture: what most episodes have', fm[('avatarthelastairbender', 1)]['picture'], 'HDR10')
+check('season sound: a format at least half the episodes have', fm[('avatarthelastairbender', 1)]['sound'], [{'f': 'dtshd', 'ch': '5.1'}])
+check('a tie goes to the better picture, plain sound left out', fm[('pokemon', 2)], {'picture': 'Dolby Vision', 'sound': []})
+check('episodes with no season are skipped', sorted(fm), [('avatarthelastairbender', 1), ('pokemon', 2)])
+real = rs.jf_season_formats
+rs.jf_season_formats = lambda: fm
+lib2 = rs.tv_library(force=True)
+rs.jf_season_formats = real
+p2 = {x['season']: x for x in lib2['shows'][0]['seasons']}
+check('Pokémon season 2 gets its picture', p2[2]['picture'], 'Dolby Vision')
+check('a season Jellyfin knows nothing about: nothing', (p2[3]['picture'], p2[3]['sound']), ('', []))
+check('Avatar season 1 gets picture and sound', (lib2['shows'][1]['seasons'][0]['picture'], lib2['shows'][1]['seasons'][0]['sound']), ('HDR10', [{'f': 'dtshd', 'ch': '5.1'}]))
+
 # the cover is fetched once, then kept
 asked = []
 

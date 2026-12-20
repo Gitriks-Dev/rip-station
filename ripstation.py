@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.16.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.17.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -6191,6 +6191,28 @@ def best_sound(streams):
     return [{'f': f, 'ch': found[f][0]} for f in sorted(found, key=rank.get)]
 
 
+PICTURE_NAMES = {'sdr': 'SDR', 'hdr10': 'HDR10', 'hdr10plus': 'HDR10+', 'hlg': 'HLG', 'dovi': 'Dolby Vision',
+                 'doviwithhdr10': 'Dolby Vision', 'doviwithhdr10plus': 'Dolby Vision', 'doviwithhlg': 'Dolby Vision',
+                 'doviwithsdr': 'Dolby Vision', 'doviwithel': 'Dolby Vision', 'doviwithelhdr10plus': 'Dolby Vision',
+                 'doviinvalid': 'HDR10', 'hdr': 'HDR10'}
+
+
+def best_picture(streams):
+    """The picture of a Jellyfin movie as the page names it: 'SDR', 'HDR10', 'HDR10+', 'Dolby Vision' or 'HLG',
+    from the main video stream's VideoRangeType (VideoRange when that is missing). '' when Jellyfin doesn't say."""
+    for st in streams or []:
+        if not isinstance(st, dict) or st.get('Type') != 'Video':
+            continue
+        kind = re.sub(r'[^a-z0-9]', '', str(st.get('VideoRangeType') or '').lower())
+        if kind in PICTURE_NAMES:
+            return PICTURE_NAMES[kind]
+        if kind.startswith('dovi'):
+            return 'Dolby Vision'
+        rng = str(st.get('VideoRange') or '').lower()
+        return 'SDR' if rng == 'sdr' else 'HDR10' if rng == 'hdr' else ''
+    return ''
+
+
 def library(force=False):
     with LIB_LOCK:
         if not force and LIB['data'] is not None and time.time() - LIB['t'] < LIB_TTL:
@@ -6201,7 +6223,7 @@ def library(force=False):
             try:
                 r = jf_req('/Items?userId=%s&IncludeItemTypes=Movie&Recursive=true&SortBy=DateCreated&SortOrder=Descending'
                            '&Limit=3000&EnableUserData=false&Fields=MediaStreams' % urllib.parse.quote(jf_user_id() or ''), token=tok, timeout=40)
-                items = [{'name': i.get('Name') or '', 'year': i.get('ProductionYear'), 'sound': best_sound(i.get('MediaStreams')),
+                items = [{'name': i.get('Name') or '', 'year': i.get('ProductionYear'), 'sound': best_sound(i.get('MediaStreams')), 'picture': best_picture(i.get('MediaStreams')),
                           'poster': ('/libposter/%s.jpg' % i['Id']) if (i.get('ImageTags') or {}).get('Primary') and re.match(r'^[0-9a-f]{32}$', i['Id']) else None}
                          for i in (r.get('Items') or []) if i.get('Id')]
                 if items:
@@ -6449,6 +6471,55 @@ def jf_season_posters():
     return out
 
 
+PICTURE_RANK = {'Dolby Vision': 0, 'HDR10+': 1, 'HDR10': 2, 'HLG': 3, 'SDR': 4}
+
+
+def season_formats(episodes):
+    """{(show key, season): {'picture': ..., 'sound': [...]}} from Jellyfin episodes (with MediaStreams).
+    A season's picture is the one most of its episodes have (the better one on a tie); its sound is every notable
+    format that at least half of its episodes have, with the most channels seen."""
+    groups = {}
+    for ep in episodes or []:
+        if not isinstance(ep, dict) or ep.get('ParentIndexNumber') is None:
+            continue
+        key = _show_key(ep.get('SeriesName'))
+        if key:
+            groups.setdefault((key, int(ep['ParentIndexNumber'])), []).append(ep.get('MediaStreams'))
+    out = {}
+    for k, streams in groups.items():
+        pics = {}
+        for st in streams:
+            p = best_picture(st)
+            if p:
+                pics[p] = pics.get(p, 0) + 1
+        picture = min(pics, key=lambda p: (-pics[p], PICTURE_RANK.get(p, 9))) if pics else ''
+        seen, chans = {}, {}
+        for st in streams:
+            for a in best_sound(st):
+                seen[a['f']] = seen.get(a['f'], 0) + 1
+                n = {'mono': 1, 'stereo': 2, '5.1': 6, '6.1': 7, '7.1': 8}.get(a['ch'], 0)
+                if a['f'] not in chans or n > chans[a['f']][1]:
+                    chans[a['f']] = (a['ch'], n)
+        rank = {'atmos': 0, 'dtsx': 1, 'dtshd': 2}
+        sound = [{'f': f, 'ch': chans[f][0]} for f in sorted(seen, key=rank.get) if seen[f] * 2 >= len(streams)]
+        out[k] = {'picture': picture, 'sound': sound}
+    return out
+
+
+def jf_season_formats():
+    """season_formats() for every episode in Jellyfin. {} if not connected."""
+    tok = jf_conf().get('token')
+    if not tok:
+        return {}
+    try:
+        r = jf_req('/Items?userId=%s&IncludeItemTypes=Episode&Recursive=true&EnableUserData=false&EnableImages=false'
+                   '&Fields=MediaStreams&Limit=20000' % urllib.parse.quote(jf_user_id() or ''), token=tok, timeout=90)
+        return season_formats(r.get('Items'))
+    except Exception as e:
+        add_event('debug', "Could not read the episodes' sound and picture from Jellyfin: %s" % e, 'app')
+        return {}
+
+
 def tv_library(force=False):
     """Every show in TV Shows with its seasons. Pokémon: all 25 season sets with discs ripped; others: the seasons on the NAS."""
     with TVLIB_LOCK:
@@ -6481,6 +6552,11 @@ def tv_library(force=False):
         # one Pokémon show, also before anything is ripped (the sets still to rip)
         shows.insert(0, {'name': 'Pokémon', 'pokemon': True, 'seasons': pokemon_seasons(poke_dirs, history)})
         shows.sort(key=lambda s: (not s['pokemon'], fold(s['name'])))
+        fmt = jf_season_formats()
+        for sh in shows:
+            for se in sh['seasons']:
+                f = fmt.get((_show_key(sh['name']), se['season'])) or {}
+                se['picture'], se['sound'] = f.get('picture') or '', f.get('sound') or []
         data = {'shows': shows}
         TVLIB.update(t=time.time(), data=data)
         return data

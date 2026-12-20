@@ -29,5 +29,19 @@ for name, streams, want in cases:
     ok = got == want
     bad += not ok
     print('%s %s -> %r%s' % ('ok  ' if ok else 'FAIL', name, got, '' if ok else ', want %r' % want))
+
+# The picture shown when you hover a movie in the Library, from Jellyfin's VideoRangeType
+v = lambda rt=None, rng=None: {'Type': 'Video', 'Codec': 'hevc', 'VideoRangeType': rt, 'VideoRange': rng}
+for name, streams, want in (
+        ('SDR', [v('SDR', 'SDR')], 'SDR'), ('HDR10', [v('HDR10', 'HDR')], 'HDR10'),
+        ('HDR10+', [v('HDR10Plus', 'HDR')], 'HDR10+'), ('Dolby Vision', [v('DOVI', 'HDR')], 'Dolby Vision'),
+        ('Dolby Vision with HDR10 fallback', [v('DOVIWithHDR10', 'HDR')], 'Dolby Vision'),
+        ('a newer Dolby Vision kind', [v('DOVIWithSomethingNew', 'HDR')], 'Dolby Vision'),
+        ('HLG', [v('HLG', 'HDR')], 'HLG'), ('only VideoRange', [v(None, 'HDR')], 'HDR10'),
+        ('the first video stream counts', [{'Type': 'Audio'}, v('HDR10Plus', 'HDR'), v('SDR', 'SDR')], 'HDR10+'),
+        ('unknown', [v('Unknown', None)], ''), ('no streams', None, '')):
+    got = rs.best_picture(streams)
+    bad += got != want
+    print('%s picture: %s -> %r%s' % ('ok  ' if got == want else 'FAIL', name, got, '' if got == want else ', want %r' % want))
 print('\nall passed' if not bad else '\n%d FAILED' % bad)
 sys.exit(1 if bad else 0)

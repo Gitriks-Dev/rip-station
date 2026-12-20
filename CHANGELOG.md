@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.17.0] - 2026-12-20
+
+### Added
+- **The Library shows each movie's picture format.** Hovering over a movie in the Library now shows whether it is SDR, HDR10, HDR10+ or Dolby Vision, with the HDR10, HDR10+ or Dolby Vision logo above the sound logos on the poster (SDR has no logo, so it is written out), and in the movie's tooltip (for example "Dune (2021) · Dolby Vision · Dolby Atmos (TrueHD)"). It comes from what Jellyfin found in the file.
+- **TV seasons show their picture and sound too.** In the Library's TV Shows tab, hovering over a season now shows the same picture and sound logos as the movies, and its tooltip lists them. A season shows what most of its episodes have.
+
 ## [24.16.1] - 2026-12-20
 
 ### Fixed
