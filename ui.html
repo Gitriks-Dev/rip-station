@@ -1265,7 +1265,7 @@ let LIBTAB=localStorage.getItem('rs-libtab')==='tv'?'tv':'movies', TVL=null;
 async function pollTv(){ try{ const r=await fetch('/api/tvlibrary',{cache:'no-store'}); if(r.ok){ TVL=await r.json(); if(S) renderShelf() } }catch(e){} }
 document.querySelectorAll('#libTabs button').forEach(b=>b.onclick=()=>{ LIBTAB=b.dataset.lt; try{ localStorage.setItem('rs-libtab',LIBTAB) }catch(e){} if(LIBTAB==='tv') pollTv(); else pollLib(); renderShelf(); $('libBody').scrollTop=0 });
 function seasonCase(x,poke,now){
-  const name='Season '+x.season, img=poke?x.cover:x.poster;
+  const name=x.season===0?'Specials':'Season '+x.season, img=poke?x.cover:x.poster;
   let tag='',line='',cls='';
   if(poke){
     const full=x.ripped>=x.discs, ripping=now===x.season;

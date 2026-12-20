@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.18.0] - 2026-12-20
+
+### Added
+- **Tom and Jerry: The Golden Era Anthology.** Its discs of cartoon shorts are now ripped one short at a time and filed under TV Shows as "Tom and Jerry", one season per year (Season 1940 to Season 1958). Each short gets its real name, like "Puss Gets the Boot", and the numbering carries on from disc to disc, so rip discs 1 to 5 in order. The extras disc goes into the show's Specials. Jellyfin has no online listing for these shorts, so Rip Station writes each name next to its file for Jellyfin to read. The disc's page shows which shorts it holds while it rips.
+- In the Library's TV Shows tab, a show's specials are called "Specials" instead of "Season 0".
+
 ## [24.17.0] - 2026-12-20
 
 ### Added

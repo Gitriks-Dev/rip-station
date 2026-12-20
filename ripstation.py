@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.17.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.18.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1057,7 +1057,164 @@ def play_all_films(t):
     return sorted(films, key=lambda x: min(segs.index(s) for s in x['segs']))
 
 
+# Tom and Jerry: The Golden Era Anthology (1940-1958) is six Blu-rays: discs 1-5 hold the 114 cartoon shorts in the
+# order they came out, disc 6 the extras. A short is 6-10 minutes, too short to count as an episode or a movie, so
+# a disc used to be ripped as one long 'play all' movie. Now each short is ripped on its own and filed as an episode
+# of the TV show 'Tom and Jerry', one season per year, and the extras go in the show's Specials. TMDB has no listing
+# for the old shorts, so Rip Station writes the names next to each file (.nfo) for Jellyfin to read.
+# The list is Wikipedia's, in release order (Dec 20, 2026).
+TOM_AND_JERRY = [
+    (1940, ['Puss Gets the Boot']),
+    (1941, ['The Midnight Snack', 'The Night Before Christmas']),
+    (1942, ['Fraidy Cat', 'Dog Trouble', "Puss n' Toots", 'The Bowling Alley-Cat', 'Fine Feathered Friend']),
+    (1943, ["Sufferin' Cats!", 'The Lonesome Mouse', 'The Yankee Doodle Mouse', 'Baby Puss']),
+    (1944, ['The Zoot Cat', 'The Million Dollar Cat', 'The Bodyguard', "Puttin' on the Dog", 'Mouse Trouble']),
+    (1945, ['The Mouse Comes to Dinner', 'Mouse in Manhattan', 'Tee for Two', 'Flirty Birdy', 'Quiet Please!']),
+    (1946, ['Springtime for Thomas', 'The Milky Waif', 'Trap Happy', 'Solid Serenade']),
+    (1947, ["Cat Fishin'", 'Part Time Pal', 'The Cat Concerto', 'Dr. Jekyll and Mr. Mouse', 'Salt Water Tabby', 'A Mouse in the House', 'The Invisible Mouse']),
+    (1948, ['Kitty Foiled', 'The Truce Hurts', "Old Rockin' Chair Tom", 'Professor Tom', 'Mouse Cleaning']),
+    (1949, ['Polka-Dot Puss', 'The Little Orphan', 'Hatch Up Your Troubles', 'Heavenly Puss', 'The Cat and the Mermouse', 'Love That Pup', "Jerry's Diary", 'Tennis Chumps']),
+    (1950, ['Little Quacker', 'Saturday Evening Puss', 'Texas Tom', 'Jerry and the Lion', 'Safety Second', 'The Hollywood Bowl', 'The Framed Cat', 'Cue Ball Cat']),
+    (1951, ['Casanova Cat', 'Jerry and the Goldfish', "Jerry's Cousin", 'Sleepy-Time Tom', 'His Mouse Friday', 'Slicked-up Pup', 'Nit-Witty Kitty', 'Cat Napping']),
+    (1952, ['The Flying Cat', 'The Duck Doctor', 'The Two Mouseketeers', 'Smitten Kitten', 'Triplet Trouble', 'Little Runaway', 'Fit to Be Tied', 'Push-Button Kitty', 'Cruise Cat', 'The Dog House']),
+    (1953, ['The Missing Mouse', 'Jerry and Jumbo', 'Johann Mouse', "That's My Pup!", 'Just Ducky', 'Two Little Indians', 'Life with Tom']),
+    (1954, ['Puppy Tale', 'Posse Cat', 'Hic-cup Pup', 'Little School Mouse', 'Baby Butch', 'Mice Follies', 'Neapolitan Mouse', 'Downhearted Duckling', 'Pet Peeve', 'Touché, Pussy Cat!']),
+    (1955, ['Southbound Duckling', 'Pup on a Picnic', 'Mouse for Sale', 'Designs on Jerry', 'Tom and Chérie', 'Smarty Cat', 'Pecos Pest', "That's My Mommy"]),
+    (1956, ['The Flying Sorceress', 'The Egg and Jerry', 'Busy Buddies', 'Muscle Beach Tom', 'Down Beat Bear', 'Blue Cat Blues', 'Barbecue Brawl']),
+    (1957, ['Tops with Pops', 'Timid Tabby', "Feedin' the Kiddie", 'Mucho Mouse', "Tom's Photo Finish"]),
+    (1958, ['Happy Go Ducky', 'Royal Cat Nap', 'The Vanishing Duck', 'Robin Hoodwinked', 'Tot Watchers']),
+]
+SHORTS_SHOW = 'Tom and Jerry'
+SHORTS_FOLDER = 'Tom and Jerry (1940)'
+SHORT_MIN, SHORT_MAX = 4 * 60, 13 * 60          # a cartoon short on these discs
+SHORTS_DISC_MIN = 8                             # a disc of shorts holds about 23
+
+
+def shorts_list():
+    """[(year, episode number in that year, title)] for all 114 shorts, in release order."""
+    return [(y, n, t) for y, ts in TOM_AND_JERRY for n, t in enumerate(ts, 1)]
+
+
+def is_shorts_disc_name(name):
+    f = fold(name)
+    return ('tomandjerry' in f or 'tomjerry' in f or ('goldenera' in f and 'anthology' in f)) and not re.search(r'movie|film', f)
+
+
+def shorts_filed():
+    """How many of the 114 shorts are already in TV Shows (by their place in the list: the next one is this number)."""
+    folder = find_folder(TV, SHORTS_SHOW, 1940) or SHORTS_FOLDER
+    eps = season_episodes(os.path.join(TV, folder))
+    last = 0
+    for i, (y, n, _t) in enumerate(shorts_list(), 1):
+        if n in eps.get(y, ()):
+            last = i
+    return last
+
+
+def specials_filed():
+    folder = find_folder(TV, SHORTS_SHOW, 1940) or SHORTS_FOLDER
+    return max(season_episodes(os.path.join(TV, folder)).get(0, set()) or {0})
+
+
+def unique_titles(titles):
+    """Leaves out a title that plays exactly the same Blu-ray clips as an earlier one."""
+    seen, out = set(), []
+    for x in sorted(titles, key=lambda x: x['id']):
+        key = tuple(x['segs']) if clip_segs(x) else None
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        out.append(x)
+    return out
+
+
+def shorts_plan(disc):
+    """For a Tom and Jerry Golden Era disc: {'type': 'TV show', 'titles': [...], 'shorts': 'shorts' or 'specials'},
+    else None. A disc with 8 or more titles of a short's length is a disc of shorts (in the order a 'play all' title
+    plays them, else by title number); any other one is the extras disc: every title but the 'play all' ones."""
+    if not is_shorts_disc_name(disc.get('name')):
+        return None
+    t = [x for x in disc['titles'] if x['dur'] >= 120]
+    shorts = unique_titles([x for x in t if SHORT_MIN <= x['dur'] <= SHORT_MAX])
+    long_ones = [x for x in t if x['dur'] > SHORT_MAX and len(x['segs']) >= 3]
+    if len(shorts) >= SHORTS_DISC_MIN:
+        pa = max(long_ones, key=lambda x: x['dur'])['segs'] if long_ones else []
+        in_pa = [x for x in shorts if clip_segs(x) and any(s in pa for s in x['segs'])]
+        if len(in_pa) >= SHORTS_DISC_MIN:
+            shorts = in_pa                      # a short that the 'play all' leaves out is another version of one
+        def place(x):
+            pos = [pa.index(s) for s in x['segs'] if s in pa] if clip_segs(x) else []
+            return (min(pos) if pos else 10**6, x['id'])
+        return {'type': 'TV show', 'titles': sorted(shorts, key=place), 'coverage': None, 'shorts': 'shorts'}
+    parts = unique_titles(t)
+    # a title made of the others back to back is a 'play all': its parts are ripped on their own
+    extras = [x for x in parts if not (len(parts) >= 3 and x['dur'] > SHORT_MAX and clip_segs(x)
+                                       and made_of(x, [y for y in parts if y is not x]))]
+    if not extras:
+        return None
+    return {'type': 'TV show', 'titles': extras, 'coverage': None, 'shorts': 'specials'}
+
+
+def shorts_names(kind, count, start=None):
+    """[(season, episode, title)] for the next `count` titles of a shorts or extras disc."""
+    if kind == 'specials':
+        first = (specials_filed() if start is None else start) + 1
+        return [(0, first + k, 'Special Feature %d' % (first + k)) for k in range(count)]
+    first = shorts_filed() if start is None else start
+    return shorts_list()[first:first + count]
+
+
+def nfo_text(tag, fields):
+    from xml.sax.saxutils import escape
+    body = ''.join('  <%s>%s</%s>\n' % (k, escape(str(v)), k) for k, v in fields if v is not None)
+    return '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n<%s>\n%s  <lockdata>true</lockdata>\n</%s>\n' % (tag, body, tag)
+
+
+def write_nfo(path, text):
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    own_like(path, TV)
+
+
+def file_shorts(stage, meta, files, job):
+    """Files a Tom and Jerry disc: 'Tom and Jerry (1940)/Season 1947/Tom and Jerry - S1947E03 - The Cat Concerto.mkv',
+    extras in 'Season 00' (Jellyfin's Specials). Each gets an .nfo with its name and the show gets a tvshow.nfo, so Jellyfin shows
+    the right names and doesn't look the show up online (where it would find a newer Tom and Jerry series)."""
+    kind = meta.get('shorts')
+    names = shorts_names(kind, len(files))
+    if len(names) < len(files):
+        raise RuntimeError('This disc has %d shorts but only %d of the 114 Tom and Jerry shorts are not on the NAS yet. '
+                           'Were the discs ripped in order?' % (len(files), len(names)))
+    folder = find_folder(TV, SHORTS_SHOW, 1940) or SHORTS_FOLDER
+    show_dir = os.path.join(TV, folder)
+    make_dirs(show_dir, TV)
+    if not os.path.exists(os.path.join(show_dir, 'tvshow.nfo')):
+        write_nfo(os.path.join(show_dir, 'tvshow.nfo'), nfo_text('tvshow', [
+            ('title', SHORTS_SHOW), ('year', 1940), ('premiered', '1940-02-10'), ('genre', 'Animation'),
+            ('studio', 'Metro-Goldwyn-Mayer'),
+            ('plot', 'The original Tom and Jerry cartoons by William Hanna and Joseph Barbera, 1940-1958.')]))
+    for f, (season, ep, title) in zip(files, names):
+        sdir = os.path.join(show_dir, 'Season %02d' % season)
+        base = '%s - S%02dE%02d - %s' % (SHORTS_SHOW, season, ep, fs_name(title))
+        dest = os.path.join(sdir, base + '.mkv')
+        if os.path.exists(dest):
+            raise RuntimeError('Already on the NAS: ' + os.path.relpath(dest, TV))
+        move_verified(os.path.join(stage, f['name']), dest, TV, job)
+        write_nfo(os.path.join(sdir, base + '.nfo'), nfo_text('episodedetails', [
+            ('title', title), ('showtitle', SHORTS_SHOW), ('season', season), ('episode', ep),
+            ('year', season or None)]))
+    if kind == 'specials':
+        return '%s: added %d special features' % (SHORTS_SHOW, len(files))
+    first, last = shorts_list().index(names[0]) + 1, shorts_list().index(names[len(files) - 1]) + 1
+    return '%s: added shorts %d-%d of 114, %s (%d) to %s (%d)' % (
+        SHORTS_SHOW, first, last, names[0][2], names[0][0], names[len(files) - 1][2], names[len(files) - 1][0])
+
+
 def choose_titles(disc):
+    plan = shorts_plan(disc)
+    if plan:                                # Tom and Jerry: each cartoon short (or extra) on its own
+        return plan
     t = disc['titles']
     blocks = episode_blocks(disc)
     if blocks:                              # videos of several episodes each: rip them all and cut each one up
@@ -2509,6 +2666,21 @@ def rip_disc(disc_id, home=False, home_guess=False):
     d.update(name=disc['name'], label=label, kind=kind, titles=rows, minutes=mins, gb=round(sum(r['gb'] for r in rows), 1),
              count=len(rows), show=info['name'], season=info['season'], discNo=info['disc'],
              pokemon=(kind == 'TV show' and is_pokemon(info['name'])))   # the page shows a Poké Ball for these
+    shorts = plan.get('shorts') if not home else None
+    if shorts:                                 # Tom and Jerry: named from the list of shorts, not from TVmaze
+        d.update(show=SHORTS_SHOW, season=None, discNo=None)
+        busy = SORT_Q.qsize() or C.get('job')
+        names = shorts_names(shorts, len(rows))
+        for row, (season, ep, title) in zip(rows, names):
+            row['ep'] = 'S%02dE%02d' % (season, ep)
+            row['epName'] = title
+        if shorts == 'specials':
+            d['epRange'] = '%d special features' % len(rows)
+        elif names:
+            d['epRange'] = 'Shorts %d-%d of 114 (%d-%d)' % (shorts_list().index(names[0]) + 1, shorts_list().index(names[-1]) + 1,
+                                                           names[0][0], names[-1][0])
+        d['epNote'] = 'Names may change once the disc before this one has been filed.' if busy else ''
+        add_event('info', 'A Tom and Jerry disc: %d %s, each ripped on its own' % (len(rows), 'extras' if shorts == 'specials' else 'cartoon shorts'))
     films = bool(plan.get('movies')) and not home
     d.pop('films', None)
     if films:                                  # several films on the disc: you pick each one, the disc gets no single pick
@@ -2542,7 +2714,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
                                                                             t['chapters'], ','.join(t['segs']) or '-'))
     S['message'] = 'Picking titles'
     add_event('info', 'Picked %s: %d title(s) #%s, about %d min' % (kind, len(ids), ', #'.join(str(i) for i in ids), mins))
-    if home:
+    if home or shorts:
         d['poster'] = None
     elif (d.get('pick') or {}).get('poster'):
         d['poster'] = d['pick']['poster']
@@ -2555,7 +2727,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
             row['label'] = 'Clip %d' % n
 
     durs = [t['dur'] for t in plan['titles']]
-    if kind == 'TV show':
+    if kind == 'TV show' and not shorts:
         try:
             season = int(info['season'] or 1)
             parts = [max(1, round(x / EP_SPLIT_TYPICAL)) for x in durs] if plan.get('split') else episode_parts(durs)
@@ -2766,6 +2938,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
         job.update(mode='clips', discLabel=vol)
     elif films:
         job['films'] = {str(f['n']): f['pick'] for f in d['films'] if f.get('pick')}
+    elif shorts:
+        job['shorts'] = shorts
     elif kind == 'Movie':
         pick = d.get('pick')
         if pick:                             # you picked the film: its name and year are used as they are
@@ -4448,6 +4622,8 @@ def sort_disc(stage, meta, job):
         raise RuntimeError('The ripped files for this disc are missing.')
     if meta.get('mode') or meta['kind'] in HOME_KINDS:
         return file_home(stage, meta, files, job)
+    if meta.get('shorts'):
+        return file_shorts(stage, meta, files, job)
     if meta['kind'] == 'TV show':
         season = int(info['season'] or 1)
         folder, max_ep = season_dir_state(info['name'], season)
