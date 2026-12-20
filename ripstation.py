@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.15.5'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.16.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -183,9 +183,14 @@ def job_log_rename(role, name):
             return
         try:
             os.replace(j['path'], new)
-            j['path'] = new
         except Exception:
-            pass
+            return
+        # the ripping side may still be writing the same log (it ejects the disc after filing has started): it
+        # follows the new name, or its last lines went to a second, nearly empty log the page showed instead
+        for other in JOB_LOGS.values():
+            if other['path'] == j['path']:
+                other['path'] = new
+        j['path'] = new
 
 
 def disc_logs(n=200):
@@ -981,6 +986,38 @@ def clip_segs(t):
     return bool(t.get('segs')) and all(re.fullmatch(r'\d{5}', s) for s in t['segs'])
 
 
+# Some Blu-rays hold several films ('Pokémon Movies 1-3 Collection'): each film is its own title, and one long
+# title plays them all back to back. That long one used to be ripped as one 228-minute movie.
+MOVIE_SET_MIN = 45 * 60
+
+
+def movie_set(disc):
+    """The films of a disc that holds several, in the order the disc plays them, or None. They are titles of 45
+    minutes or more whose video is all inside the disc's longest title, share none of it with each other, and
+    together make up (almost) all of the longest title. A single film with two cuts never qualifies: its cuts share
+    their video."""
+    t = [x for x in disc.get('titles') or [] if x.get('segs')]
+    if len(t) < 3:
+        return None
+    main = max(t, key=lambda x: (x['dur'], -x['id']))
+    segs = main['segs']
+    if len(segs) < 2:
+        return None
+    parts = [x for x in t if x is not main and x['dur'] >= MOVIE_SET_MIN and x['dur'] <= 0.75 * main['dur']
+             and all(s in segs for s in x['segs'])]
+    films, used = [], set()
+    for x in sorted(parts, key=lambda x: (-x['dur'], x['id'])):
+        if used.isdisjoint(x['segs']):
+            films.append(x)
+            used.update(x['segs'])
+    if len(films) < 2:
+        return None
+    total = sum(x['dur'] for x in films)
+    if not 0.9 * main['dur'] <= total <= 1.02 * main['dur']:
+        return None
+    return sorted(films, key=lambda x: min(segs.index(s) for s in x['segs']))
+
+
 def choose_titles(disc):
     t = disc['titles']
     blocks = episode_blocks(disc)
@@ -1081,6 +1118,9 @@ def choose_titles(disc):
     main = sorted(t, key=lambda x: -x['dur'])[0]
     if main['dur'] < 3600:
         return None
+    films = movie_set(disc)
+    if films:                               # several films on one disc: rip each one as its own movie
+        return {'type': 'Movie', 'titles': films, 'coverage': None, 'movies': True}
     # Two cuts of the same movie (theatrical / extended): take the one with the best sound; if the sound is the
     # same, the longest one. Fast & Furious 6 has DTS:X only on the theatrical cut, its extended cut is DTS 5.1.
     cuts = [x for x in t if x['dur'] >= 0.75 * main['dur'] and x.get('streams')]
@@ -1945,6 +1985,18 @@ def picks_remember(label, pick):
     os.replace(tmp, PICKS_FILE)
 
 
+def film_key(label, n):
+    """Where the pick for film n of a disc that holds several is remembered."""
+    return '%s #%d' % (label, n)
+
+
+def film_label(n, pick):
+    """How film n of a several-film disc is shown in its row on the page."""
+    if pick and pick.get('name'):
+        return pick['name'] + (' (%d)' % pick['year'] if pick.get('year') else '')
+    return 'Movie %d' % n
+
+
 def saved_pick(label):
     """The film you picked for this disc label before, if any (its poster only if the file is still there)."""
     p = picks_load().get(label)
@@ -2043,6 +2095,10 @@ def set_pick(arg):
     pick = {'name': name, 'year': year, 'tmdb': re.sub(r'\D', '', str(a.get('tmdb') or ''))[:12], 'poster': None, 'by': 'you'}
     shown = name + (' (%d)' % year if year else '')
     target = str(a.get('target') or 'disc')
+    try:
+        part = int(a.get('part') or 0)            # film n of a disc that holds several
+    except Exception:
+        part = 0
 
     if target == 'disc':
         d = S.get('disc')
@@ -2051,6 +2107,18 @@ def set_pick(arg):
         if d.get('kind') and d['kind'] != 'Movie':
             return 'Only movie discs can be changed this way.'
         label = d.get('label') or d.get('name') or 'disc'
+        if d.get('films') or part:
+            films = d.get('films') or []
+            if not 1 <= part <= len(films):
+                return 'That movie is not on this disc.'
+            pick['poster'] = pick_poster(a.get('poster'), film_key(label, part), pick['tmdb'] or '%s %s' % (name, year or ''))
+            films[part - 1]['pick'] = pick
+            rows = d.get('titles') or []
+            if part <= len(rows):
+                rows[part - 1]['label'] = film_label(part, pick)
+            picks_remember(film_key(label, part), pick)
+            add_event('ok', 'Movie %d on this disc is now %s - your pick.' % (part, shown))
+            return ''
         pick['poster'] = pick_poster(a.get('poster'), label, pick['tmdb'] or '%s %s' % (name, year or ''))
         d['pick'] = pick
         if pick['poster']:
@@ -2067,6 +2135,20 @@ def set_pick(arg):
         return 'Only movie discs can be changed this way.'
     if C.get('job') and (C['job'].get('stage') == stage):
         return 'That disc is being filed right now.'
+    if 'films' in meta:
+        n = len(meta.get('files') or [])
+        if not 1 <= part <= n:
+            return 'Pick which movie on the disc this is.'
+        pick['poster'] = pick_poster(a.get('poster'), film_key(meta['label'], part), pick['tmdb'] or '%s %s' % (name, year or ''))
+        meta['films'][str(part)] = pick
+        meta.pop('error', None)
+        _save_job(stage, meta)
+        picks_remember(film_key(meta['label'], part), pick)
+        add_event('ok', "Movie %d of '%s' is now %s - your pick." % (part, meta['label'], shown), 'copy')
+        if len(meta['films']) >= n and stage not in set(SORT_Q.queue):
+            add_event('info', "Every movie of '%s' is picked - filing them" % meta['label'], 'copy')
+            SORT_Q.put(stage)
+        return ''
     pick['poster'] = pick_poster(a.get('poster'), meta['label'], pick['tmdb'] or '%s %s' % (name, year or ''))
     meta['pick'] = pick
     meta['name'] = name
@@ -2388,7 +2470,18 @@ def rip_disc(disc_id, home=False, home_guess=False):
     d.update(name=disc['name'], label=label, kind=kind, titles=rows, minutes=mins, gb=round(sum(r['gb'] for r in rows), 1),
              count=len(rows), show=info['name'], season=info['season'], discNo=info['disc'],
              pokemon=(kind == 'TV show' and is_pokemon(info['name'])))   # the page shows a Poké Ball for these
-    if kind != 'Movie' or home:
+    films = bool(plan.get('movies')) and not home
+    d.pop('films', None)
+    if films:                                  # several films on the disc: you pick each one, the disc gets no single pick
+        d.pop('pick', None)
+        d['films'] = []
+        for n, row in enumerate(rows, 1):
+            before = saved_pick(film_key(label, n))
+            d['films'].append({'n': n, 'minutes': row['minutes'], 'pick': before})
+            row['label'] = film_label(n, before)
+        add_event('info', 'This disc holds %d movies, each its own title: ripping them one by one (%s)'
+                  % (len(rows), ', '.join('%d min' % r['minutes'] for r in rows)))
+    elif kind != 'Movie' or home:
         d.pop('pick', None)                    # a pick made while the disc was still being read, for a disc that isn't a film
     elif not d.get('pick'):
         before = saved_pick(label)             # you picked the film for this disc before
@@ -2458,7 +2551,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
     if not os.path.isdir(share):
         raise RuntimeError("Can't reach the %s folder on the NAS (%s)" % (SHARE_NAMES.get(share, share), share))
     # home discs often share a label (DVD_VIDEO...), so each one gets its own work folder
-    two = (kind == 'Movie' and not home and bool(get_settings().get('twodisc')))
+    two = (kind == 'Movie' and not home and not films and bool(get_settings().get('twodisc')))
     if two:
         pend = two_load()
         d['twoDisc'] = 2 if pend else 1
@@ -2478,6 +2571,9 @@ def rip_disc(disc_id, home=False, home_guess=False):
     ensure_key()
     S.update(phase='ripping', message='Ripping')
     notify('Ripping started', '%s: %s, %d title(s), about %d min of video.' % (disc['name'], kind, len(ids), mins), 'info')
+    if films and not all(f['pick'] for f in d['films']):
+        notify('Pick the movies', '%s holds %d movies. Pick each one in Rip Station so it is filed under the right name.'
+               % (disc['name'], len(d['films'])))
     R.verbose = True
     careful = careful_disc(disc_id) or get_settings().get('readspeed') == 'careful'
     if careful:
@@ -2504,6 +2600,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
             row.update(status='kept', pct=100, note='already ripped earlier', gb=round(os.path.getsize(want_path) / 2**30, 1))
             add_event('ok', 'Title %d/%d (#%d) was already ripped earlier - kept' % (i, len(ids), tid))
             made.append({'name': want, 'dur': t['dur'], 'id': tid})
+            if films:
+                made[-1]['film'] = i
             done_bytes += expect
             continue
         if os.path.exists(want_path):
@@ -2611,6 +2709,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
             row['mbps'] = round(size / 2**20 / secs, 1)
         add_event('ok', 'Title %d/%d ripped: %.1f GB in %s' % (i, len(ids), size / 2**30, fmt_time(secs)))
         made.append({'name': want, 'dur': t['dur'], 'id': tid})
+        if films:
+            made[-1]['film'] = i
         done_bytes += expect
     R.verbose = False
     if plan.get('split') and made:
@@ -2625,6 +2725,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
     job = {'label': label, 'name': disc['name'], 'kind': kind, 'poster': d['poster'], 'files': made, 'ripped': now_str()}
     if home:
         job.update(mode='clips', discLabel=vol)
+    elif films:
+        job['films'] = {str(f['n']): f['pick'] for f in d['films'] if f.get('pick')}
     elif kind == 'Movie':
         pick = d.get('pick')
         if pick:                             # you picked the film: its name and year are used as they are
@@ -4344,6 +4446,8 @@ def sort_disc(stage, meta, job):
         if got:
             return '%s season %d: added episodes %s (disc %d of the set)' % (show_name, season, ep_list_text(got[1]), got[0])
         return '%s season %d: added episodes %d-%d' % (show_name, season, start, ep - 1)
+    if 'films' in meta:
+        return file_films(stage, meta, files, job)
     if meta.get('twoDisc'):
         return file_two_disc(stage, meta, files, job)
     main = sorted(files, key=lambda f: -f['dur'])[0]
@@ -4366,6 +4470,34 @@ def sort_disc(stage, meta, job):
     default_to_surround(os.path.join(stage, main['name']))
     move_verified(os.path.join(stage, main['name']), os.path.join(MOVIES, folder, leaf), MOVIES, job)
     return 'Added movie: ' + ID_TAG_RE.sub('', folder)
+
+
+def file_films(stage, meta, files, job):
+    """Files each film of a disc that holds several, under the film you picked for it on the page. Until every one
+    is picked, the disc waits in Needs review."""
+    picks = meta.get('films') or {}
+    missing = [str(f.get('film')) for f in files if not (picks.get(str(f.get('film'))) or {}).get('name')]
+    if missing:
+        raise RuntimeError('This disc holds %d movies. Pick %s on the page and %s filed.'
+                           % (len(meta['files']), 'movie ' + ', '.join(missing) if len(missing) < len(meta['files'])
+                              else 'each one', 'it will be' if len(missing) == 1 else 'they will be'))
+    plan = []
+    for f in files:
+        pick = picks[str(f['film'])]
+        name, year = title_name(pick['name']), (int(pick.get('year') or 0) or None)
+        base = '%s (%d)' % (name, year) if year else name
+        existing = find_folder(MOVIES, name, year)
+        if existing:
+            raise RuntimeError('A folder for movie %s (%s) already exists on the NAS: %s' % (f['film'], base, existing))
+        plan.append((f, base + id_tag(pick), base + '.mkv'))
+    if len(set(p[1].lower() for p in plan)) < len(plan):
+        raise RuntimeError('Two movies on this disc were picked as the same film. Change one of them on the page.')
+    done = []
+    for f, folder, leaf in plan:
+        default_to_surround(os.path.join(stage, f['name']))
+        move_verified(os.path.join(stage, f['name']), os.path.join(MOVIES, folder, leaf), MOVIES, job)
+        done.append(ID_TAG_RE.sub('', folder))
+    return 'Added movies: ' + ', '.join(done)
 
 
 def read_job(stage):
@@ -4404,8 +4536,12 @@ def refresh_lists():
                 n += 1
         if n:
             review.append({'label': meta['label'], 'files': n, 'gb': round(gb, 1), 'error': meta.get('error', ''), 'stage': st,
-                           'id': os.path.basename(st), 'movie': meta.get('kind') == 'Movie' and not meta.get('mode'),
+                           'id': os.path.basename(st), 'movie': meta.get('kind') == 'Movie' and not meta.get('mode') and 'films' not in meta,
                            'name': meta.get('name') or meta['label']})
+            if 'films' in meta:                # a disc of several films: one pick for each film still waiting here
+                review[-1]['films'] = [{'n': f.get('film'), 'minutes': round((f.get('dur') or 0) / 60),
+                                        'pick': (meta['films'].get(str(f.get('film'))) or {}).get('name')}
+                                       for f in meta.get('files', []) if os.path.exists(os.path.join(st, f['name']))]
     C['review'] = review
     C['queue'] = [{'label': os.path.basename(s), 'files': len((read_job(s) or {}).get('files', [])), 'poster': (read_job(s) or {}).get('poster')} for s in queued]
     C['nas'] = {'movies': os.path.isdir(MOVIES) and os.access(MOVIES, os.W_OK), 'tv': os.path.isdir(TV) and os.access(TV, os.W_OK),

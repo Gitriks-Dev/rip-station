@@ -479,6 +479,8 @@ dialog .acts{justify-content:flex-end;margin-top:16px}
 #pickSrc:empty{display:none}
 #pickSrc{flex-basis:100%}
 .pickrow{margin-top:14px}
+.films{margin:14px 0 0;color:var(--dim);font-size:14.5px;line-height:1.4}
+.films+.pickrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .pickrow .btn svg.ic{width:15px;height:15px}
 .pickrow small{color:var(--faint);font-size:12.5px;margin-left:4px}
 .toasts{position:fixed;left:var(--pad);bottom:22px;display:flex;flex-direction:column;gap:8px;z-index:50;max-width:min(440px,calc(100vw - 44px));pointer-events:none}
@@ -677,11 +679,11 @@ function toast(level,msg){
 }
 
 // ---- "Not this movie?": search for the film and pick it
-const pk={target:'disc',res:[],q:'',seq:0};
-document.addEventListener('click',e=>{ const b=e.target.closest('[data-pick]'); if(!b||b.closest('#pickDlg')) return; openPick(b.dataset.pick,b.dataset.q||'') });
-function openPick(target,q){
-  pk.target=target; pk.res=[]; pk.q='';
-  html($('pickH'),ic('filmSlate')+'Which movie is this?');
+const pk={target:'disc',part:0,res:[],q:'',seq:0};
+document.addEventListener('click',e=>{ const b=e.target.closest('[data-pick]'); if(!b||b.closest('#pickDlg')) return; openPick(b.dataset.pick,b.dataset.q||'',+(b.dataset.part||0),b.dataset.mins||'') });
+function openPick(target,q,part,mins){
+  pk.target=target; pk.part=part||0; pk.res=[]; pk.q='';
+  html($('pickH'),ic('filmSlate')+(pk.part?'Which movie is movie '+pk.part+(mins?' ('+esc(mins)+' min)':'')+'?':'Which movie is this?'));
   $('pickIn').value=q; html($('pickList'),''); tx('pickSrc',''); $('pickTyped').hidden=true;
   $('pickDlg').showModal(); $('pickIn').focus(); $('pickIn').select();
   if(q) pickSearch(q);
@@ -706,7 +708,7 @@ $('pickList').addEventListener('click',e=>{ const b=e.target.closest('button[dat
 $('pickTyped').onclick=()=>{ const t=typedPick(); if(t.name) choosePick({name:t.name,year:t.year,poster:'',tmdb:''}) };
 async function choosePick(x){
   $('pickDlg').close();
-  await cmd('set-movie',JSON.stringify(Object.assign({target:pk.target},x)));   // the result shows up as a note from Rip Station
+  await cmd('set-movie',JSON.stringify(Object.assign({target:pk.target},pk.part?{part:pk.part}:{},x)));   // the result shows up as a note from Rip Station
 }
 
 // ---- light / dark: follows the device until you pick one
@@ -927,7 +929,7 @@ function renderStage(){
   if(r&&r.error&&r.error.text) n+='<div class="notice err">'+ic('xCircle')+'<div class="tx">'+esc(r.error.text)+'</div></div>';
   if(c.error&&c.error.text) n+='<div class="notice err">'+ic('xCircle')+'<div class="tx"><b>A disc could not be filed.</b><small>'+esc(c.error.text)+'</small></div></div>';
   const rv=c.review||[];
-  if(rv.length) n+='<div class="notice">'+ic('warning')+'<div class="tx"><b>'+(rv.length===1?esc(rv[0].label)+' was ripped but could not be filed.':rv.length+' discs were ripped but could not be filed.')+'</b><small>The ripped files are safe on the NAS.'+(rv.length>1?' '+esc(rv.map(x=>x.label).join(', '))+'.':'')+(rv[0].error?' '+esc(rv[0].error):'')+'</small></div><div class="acts">'+rv.filter(x=>x.movie&&x.id).slice(0,3).map(x=>'<button class="btn sm" data-pick="'+esc(x.id)+'" data-q="'+esc(nice(x.name||x.label))+'">'+esc(rv.length===1?'Change movie':'Change '+nice(x.label))+'</button>').join('')+btn({cmd:'retry-review',label:'Try again',cls:'sm'})+'</div></div>';
+  if(rv.length) n+='<div class="notice">'+ic('warning')+'<div class="tx"><b>'+(rv.length===1?esc(rv[0].label)+' was ripped but could not be filed.':rv.length+' discs were ripped but could not be filed.')+'</b><small>The ripped files are safe on the NAS.'+(rv.length>1?' '+esc(rv.map(x=>x.label).join(', '))+'.':'')+(rv[0].error?' '+esc(rv[0].error):'')+'</small></div><div class="acts">'+rv.filter(x=>x.movie&&x.id).slice(0,3).map(x=>'<button class="btn sm" data-pick="'+esc(x.id)+'" data-q="'+esc(nice(x.name||x.label))+'">'+esc(rv.length===1?'Change movie':'Change '+nice(x.label))+'</button>').join('')+rv.filter(x=>x.films&&x.id).slice(0,2).map(x=>x.films.map(f=>'<button class="btn sm" data-pick="'+esc(x.id)+'" data-part="'+f.n+'" data-mins="'+f.minutes+'" data-q="'+esc(f.pick||nice(x.name||x.label).replace(/\s*\b(movies?|films?)\b.*$/i,''))+'">'+esc((f.pick?'Change ':'Pick ')+'movie '+f.n+(rv.length>1?' of '+nice(x.label):'')+(f.pick?' ('+f.pick+')':''))+'</button>').join('')).join('')+btn({cmd:'retry-review',label:'Try again',cls:'sm'})+'</div></div>';
   const td=S.twodisc||{};
   if(td.pending) n+='<div class="notice">'+ic('disc')+'<div class="tx"><b>Disc 1 of '+esc(td.pending.name)+' is ripped and kept aside.</b><small>Put in disc 2 and the two will be joined into one movie.'+(td.on?'':' Two-disc movies is off, so the next movie disc will not be joined to it.')+'</small></div><div class="acts">'+btn({cmd:'twodisc-release',label:'File it on its own',cls:'sm',arm:1,armLabel:'Tap again to file it alone'})+'</div></div>';
   else if(td.on) n+='<div class="notice">'+ic('disc')+'<div class="tx"><b>Two-disc movies is on.</b><small>The next movie disc is treated as disc 1 of a film. Turn it off in settings for normal movies.</small></div></div>';
@@ -974,7 +976,8 @@ function renderStage(){
     if(d.season) sp.push(['season',d.season+(d.discNo?', disc '+d.discNo:'')]);
     if(d.epRange) sp.push(['',d.epRange]);
     if(fam&&d.source) sp.push(['from',d.source]);
-    if(d.count>1&&!fam) sp.push(['titles',d.count]);
+    if(d.films) sp.push(['movies',d.films.length]);
+    else if(d.count>1&&!fam) sp.push(['titles',d.count]);
     if(d.count>1&&fam&&!d.source) sp.push(['clips',d.count]);
     if(d.minutes) sp.push(['runs',d.minutes+' min']);
     if(d.gb) sp.push(['size',d.gb+' GB']);
@@ -983,7 +986,8 @@ function renderStage(){
     if(d.kind) sp.push(['goes to',fam?'Home Stuff':d.kind==='TV show'?'TV Shows':'Movies']);
     const ph=r.phase==='ripping'?(r.message==='Copying'?'Copying now':'Ripping now'):r.phase==='reading'?'Reading the disc':'Waiting for you';
     h='<p class="phase'+(r.phase==='deciding'?'':' live')+'"><i></i>'+ph+'</p><h1 class="title" dir="auto">'+esc(d.pick?d.pick.name:nice(d.name))+'</h1>'+(sp.length?'<ul class="bill">'+sp.map(x=>'<li>'+(x[0]?'<small>'+esc(x[0])+'</small>':'')+esc(x[1])+'</li>').join('')+'</ul>':'');
-    if(d.kind==='Movie') h+='<div class="pickrow"><button class="btn sm" data-pick="disc" data-q="'+esc(d.pick?d.pick.name+(d.pick.year?' '+d.pick.year:''):nice(d.name))+'">'+ic('magnifyingGlass')+'<span class="t">'+(d.pick?'Change movie':'Not this movie?')+'</span></button>'+(d.pick?'<small>Picked by you</small>':'')+'</div>';
+    if(d.kind==='Movie'&&d.films) h+='<p class="films">This disc holds '+d.films.length+' movies. Each one is ripped and filed on its own.'+(d.films.every(f=>f.pick)?'':' Pick each one so it gets the right name.')+'</p><div class="pickrow">'+d.films.map(f=>'<button class="btn sm" data-pick="disc" data-part="'+f.n+'" data-mins="'+f.minutes+'" data-q="'+esc(f.pick?f.pick.name+(f.pick.year?' '+f.pick.year:''):nice(d.show||d.name).replace(/\s*\b(movies?|films?)\b.*$/i,''))+'">'+ic('magnifyingGlass')+'<span class="t">'+(f.pick?esc(f.pick.name):'Pick movie '+f.n)+'</span></button>').join(' ')+'</div>';
+    else if(d.kind==='Movie') h+='<div class="pickrow"><button class="btn sm" data-pick="disc" data-q="'+esc(d.pick?d.pick.name+(d.pick.year?' '+d.pick.year:''):nice(d.name))+'">'+ic('magnifyingGlass')+'<span class="t">'+(d.pick?'Change movie':'Not this movie?')+'</span></button>'+(d.pick?'<small>Picked by you</small>':'')+'</div>';
     if(d.pokemon) h+='<p class="pk"><i class="pball" role="img" aria-label="Pokémon"></i><span>'+(/^dvd/.test(art.dataset.media)?'<b>Pokémon DVD.</b> Once it\'s filed, each episode goes to the Upscaler for a 1080p version.':'<b>Pokémon.</b> Not a DVD, so it won\'t be upscaled.')+'</span></p>';
     h+=fmtHTML(d.formats,art.dataset.fmt);
     if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:'Skip this disc'})+'</div></div>';

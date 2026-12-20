@@ -11,6 +11,14 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.16.0] - 2026-12-20
+
+### Added
+- **Discs with several movies are ripped as separate movies.** The Pokémon Movies 1-3 Collection Blu-ray has each film as its own title plus one long title that plays all three back to back, and Rip Station used to rip that long one as a single 228-minute "movie". Now it spots a disc like that, rips each film on its own, and files each one in its own folder in Movies. While the disc rips, the page says how many movies it holds and shows a **Pick movie 1 / 2 / 3** button for each, so you can say which film each one is (your phone also gets an alert). If any are still unpicked when the rip ends, the disc waits under "could not be filed" with the same buttons, and it is filed as soon as the last one is picked. Your picks are remembered, so the same disc ripped again is named the same way.
+
+### Fixed
+- **The disc log link shows the whole log again.** When filing renamed a disc's log after the movie while the disc was still ejecting, the last few lines went into a second, nearly empty log, and the Disc logs page sometimes opened that one instead.
+
 ## [24.15.5] - 2026-12-18
 
 ### Fixed
