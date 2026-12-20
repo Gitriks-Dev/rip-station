@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.19.0] - 2026-12-20
+
+### Added
+- **"Wrong kind of disc?"** While a disc is being read or ripped, and after one is stopped or fails, you can tell Rip Station what the disc really is: one movie, several movies, or a TV show (with the show's name, season and disc number). It stops what it was doing, reads the disc again and rips it your way. It remembers your choice for that disc, and "Back to automatic" undoes it.
+
 ## [24.18.2] - 2026-12-20
 
 ### Fixed

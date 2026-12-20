@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.18.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.19.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1243,12 +1243,16 @@ def file_shorts(stage, meta, files, job):
         SHORTS_SHOW, first, last, names[0][2], names[0][0], names[len(files) - 1][2], names[len(files) - 1][0])
 
 
-def choose_titles(disc):
-    plan = shorts_plan(disc)
-    if plan:                                # Tom and Jerry: each cartoon short (or extra) on its own
-        return plan
+def choose_titles(disc, force=None):
+    """What to rip. force is what you said the disc is on the page ('movie', 'movies' or 'tv'), else None."""
+    if force in ('movie', 'movies'):
+        return forced_movie_plan(disc, force)
+    if not force:
+        plan = shorts_plan(disc)
+        if plan:                            # Tom and Jerry: each cartoon short (or extra) on its own
+            return plan
     t = disc['titles']
-    films = season_label_films(disc)
+    films = None if force else season_label_films(disc)
     if films:                               # a movie disc whose name reads like a TV season's
         return {'type': 'Movie', 'titles': films, 'coverage': None, 'movies': True}
     blocks = episode_blocks(disc)
@@ -1344,6 +1348,8 @@ def choose_titles(disc):
         if play_all_t and play_all_t['dur'] > 0:
             cov = total / play_all_t['dur']
         return {'type': 'TV show', 'titles': [k[0] for k in kept], 'coverage': cov}
+    if force == 'tv':
+        return None                         # you said it's a TV show, but no episodes could be found
     if not t:
         return None
     main = sorted(t, key=lambda x: -x['dur'])[0]
@@ -1352,6 +1358,15 @@ def choose_titles(disc):
     films = movie_set(disc)
     if films:                               # several films on one disc: rip each one as its own movie
         return {'type': 'Movie', 'titles': films, 'coverage': None, 'movies': True}
+    return one_movie_plan(disc)
+
+
+def one_movie_plan(disc):
+    """The disc as one movie: its longest title, or a cut of it with better sound."""
+    t = disc['titles']
+    if not t:
+        return None
+    main = sorted(t, key=lambda x: -x['dur'])[0]
     # Two cuts of the same movie (theatrical / extended): take the one with the best sound; if the sound is the
     # same, the longest one. Fast & Furious 6 has DTS:X only on the theatrical cut, its extended cut is DTS 5.1.
     cuts = [x for x in t if x['dur'] >= 0.75 * main['dur'] and x.get('streams')]
@@ -1362,6 +1377,94 @@ def choose_titles(disc):
                               'for its better sound' % (round(best['dur'] / 60), best_audio(best), round(main['dur'] / 60), best_audio(main)))
             main = best
     return {'type': 'Movie', 'titles': [main], 'coverage': None}
+
+
+def forced_movie_plan(disc, force):
+    """You said on the page that the disc is one movie ('movie') or several ('movies')."""
+    if force == 'movies':
+        t = [x for x in disc.get('titles') or [] if x.get('segs')]
+        films = play_all_films(t)
+        if not films:
+            longs, used = [], set()
+            for x in sorted(t, key=lambda x: (-x['dur'], x['id'])):
+                if x['dur'] >= MOVIE_SET_MIN and used.isdisjoint(x['segs']):
+                    longs.append(x)
+                    used.update(x['segs'])
+            films = sorted(longs, key=lambda x: x['id']) if len(longs) >= 2 else None
+        if films:
+            return {'type': 'Movie', 'titles': films, 'coverage': None, 'movies': True}
+        add_event('warn', 'You said this disc holds several movies, but it has only one long title - ripping it as one movie')
+    return one_movie_plan(disc)
+
+
+# What you told Rip Station a disc is, when it guessed wrong ('Change what this disc is' on the page), by the
+# disc's label: {'POKEMON BLACK AND WHITE DISC 1': {'kind': 'movies'}} or {'...': {'kind': 'tv', 'show': 'Pokemon',
+# 'season': 14, 'disc': 1}}. Used every time that disc goes in, until you set it back to automatic.
+KINDS_FILE = os.path.join(DATA, 'disc-kinds.json')
+
+
+def kinds_load():
+    try:
+        with open(KINDS_FILE, encoding='utf-8') as f:
+            k = json.load(f)
+        return k if isinstance(k, dict) else {}
+    except Exception:
+        return {}
+
+
+def disc_kind(vol):
+    k = kinds_load().get(vol or '')
+    return k if isinstance(k, dict) and k.get('kind') in ('movie', 'movies', 'tv') else None
+
+
+def kind_text(k):
+    if not k:
+        return 'automatic'
+    if k['kind'] == 'tv':
+        return '%s season %d, disc %d' % (k['show'], k['season'], k['disc'])
+    return 'one movie' if k['kind'] == 'movie' else 'several movies'
+
+
+def set_disc_kind(arg):
+    """'set-kind' from the page: {'kind': 'auto'|'movie'|'movies'|'tv', 'show', 'season', 'disc'} for the disc in
+    the drive. Saved for that disc, and a rip already going is stopped and started over with it. Returns an error."""
+    try:
+        a = json.loads(arg) if isinstance(arg, str) else dict(arg or {})
+    except Exception:
+        return 'That made no sense.'
+    vol = S.get('volume')
+    if not vol:
+        return 'There is no disc in the drive.'
+    kind = a.get('kind')
+    if kind == 'tv':
+        show = re.sub(r'\s+', ' ', str(a.get('show') or '')).strip()
+        try:
+            season, disc = int(a.get('season')), int(a.get('disc') or 1)
+        except Exception:
+            return 'Enter the season and disc numbers.'
+        if not show or not (0 <= season <= 99) or not (1 <= disc <= 99):
+            return 'Enter the show name, the season (0-99) and the disc number (1-99).'
+        new = {'kind': 'tv', 'show': show, 'season': season, 'disc': disc}
+    elif kind in ('movie', 'movies'):
+        new = {'kind': kind}
+    elif kind == 'auto':
+        new = None
+    else:
+        return 'Pick what the disc is.'
+    k = kinds_load()
+    if new:
+        k[vol] = new
+    else:
+        k.pop(vol, None)
+    tmp = KINDS_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(k, f, indent=1)
+    os.replace(tmp, KINDS_FILE)
+    add_event('info', "You set '%s' to: %s - reading it again" % (vol, kind_text(new)))
+    if S.get('phase') in ('ripping', 'reading', 'deciding'):
+        stop_now(False)
+    R.force = True                           # read the disc again (also after it was stopped or failed)
+    return ''
 
 
 SOUND_RANK = (('Dolby TrueHD Atmos', 9), ('DTS:X', 9), ('Dolby TrueHD', 8), ('DTS-HD MA', 8), ('PCM', 8), ('FLAC', 8),
@@ -2683,11 +2786,21 @@ def rip_disc(disc_id, home=False, home_guess=False):
         add_event('info', "The disc is called '%s', a TV season, so it is ripped as a TV show, not a home video"
                   % disc['name'])
     add_event('info', "Read disc '%s': %d titles in %s" % (disc['name'], len(disc['titles']), fmt_time(secs)))
+    told = disc_kind(vol)
+    if told:                                 # you changed what this disc is on the page
+        home = False
+        if told['kind'] == 'tv':
+            disc['name'] = '%s Season %d Disc %d' % (told['show'], told['season'], told['disc'])
+        add_event('info', 'Going by what you set for this disc: ' + kind_text(told))
+    d['told'] = kind_text(told) if told else ''
 
-    plan = home_titles(disc) if home else choose_titles(disc)
+    plan = home_titles(disc) if home else choose_titles(disc, told and told['kind'])
     if not plan:
         if home:
             raise RuntimeError("No video clips were found on '%s'." % disc['name'])
+        if told:
+            raise RuntimeError("Couldn't find %s on '%s'. Change what this disc is, or set it back to automatic." % (
+                'episodes' if told['kind'] == 'tv' else 'a movie', disc['name']))
         raise RuntimeError("Couldn't tell what to rip on '%s'. If this is a family disc, switch Family discs to 'every disc' at the top and press Try this disc again." % disc['name'])
     label = re.sub(r'[\\/:*?"<>|]', '-', disc['name']).strip()
     info = parse_label(label)
@@ -7245,6 +7358,11 @@ def handle_cmd(name, arg):
         CMDS.put(name)
     elif name == 'retry-review':
         COPY_CMDS.put(name)
+    elif name == 'set-kind':
+        err = set_disc_kind(arg)
+        if err:
+            add_event('warn', "Couldn't change what the disc is: " + err)
+        return err
     elif name == 'set-movie':
         err = set_pick(arg)
         if err:

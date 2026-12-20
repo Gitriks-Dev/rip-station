@@ -479,6 +479,22 @@ dialog .acts{justify-content:flex-end;margin-top:16px}
 .picks .now{color:var(--faint);font-size:14px;padding:14px 8px}
 .pickfoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);color:var(--faint);font-size:13px}
 .pickfoot .grow{flex:1}
+/* "What is this disc?": correct Rip Station's guess */
+#kindDlg{width:min(440px,calc(100vw - 32px))}
+.kinds{display:grid;gap:8px}
+.kinds label{display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--line);border-radius:14px;cursor:pointer}
+.kinds label:has(input:checked){border-color:var(--accent,var(--text));background:var(--raise2)}
+.kinds input{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent,currentColor)}
+.kinds b{display:block;font-size:15px}.kinds small{display:block;color:var(--faint);font-size:12.5px}
+.tvset{display:none;grid-template-columns:1fr 1fr;gap:8px 10px;margin-top:12px}
+.tvset.on{display:grid}
+.tvset label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--dim)}
+.tvset .wide{grid-column:1/-1}
+.tvset input{height:40px;font-size:16px;letter-spacing:0;padding:0 12px}
+#kindDlg .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#kindDlg .grow{flex:1}
+.kindrow{margin-top:10px}
+.kindrow small{color:var(--faint);font-size:12.5px;margin-left:8px}
 #pickSrc:empty{display:none}
 #pickSrc{flex-basis:100%}
 .pickrow{margin-top:14px}
@@ -605,6 +621,23 @@ dialog .acts{justify-content:flex-end;margin-top:16px}
   <ul class="picks" id="pickList"></ul>
   <div class="pickfoot"><span id="pickSrc"></span><span class="grow"></span><button class="btn sm quiet" type="button" id="pickTyped" hidden></button><button class="btn sm quiet" type="button" id="pickNo">Cancel</button></div>
 </dialog>
+<dialog id="kindDlg" aria-labelledby="kindH">
+  <form method="dialog" id="kindForm">
+    <h2 id="kindH">What is this disc?</h2>
+    <p>If Rip Station guessed wrong, tell it here. The disc is read again and ripped your way, and Rip Station remembers it for this disc.</p>
+    <div class="kinds" role="radiogroup">
+      <label><input type="radio" name="kind" value="movie"><span><b>One movie</b><small>Goes to Movies</small></span></label>
+      <label><input type="radio" name="kind" value="movies"><span><b>Several movies</b><small>Each one is ripped and filed on its own</small></span></label>
+      <label><input type="radio" name="kind" value="tv"><span><b>A TV show</b><small>Goes to TV Shows, as episodes</small></span></label>
+    </div>
+    <div class="tvset" id="kindTv">
+      <label class="wide">Show<input id="kindShow" type="text" autocomplete="off" placeholder="Show name"></label>
+      <label>Season<input id="kindSeason" type="number" inputmode="numeric" min="0" max="99"></label>
+      <label>Disc<input id="kindDisc" type="number" inputmode="numeric" min="1" max="99"></label>
+    </div>
+    <div class="acts"><button class="btn sm quiet" type="button" id="kindAuto">Back to automatic</button><span class="grow"></span><button class="btn quiet" type="button" id="kindNo">Cancel</button><button class="btn go" type="submit">Read it again</button></div>
+  </form>
+</dialog>
 <div class="toasts" id="toasts"></div>
 <div class="veil" id="veil"><div><h3>Can't reach Rip Station</h3><p>It runs on the NAS. Check that the NAS is on and the ripstation container is running in its Docker app. This page reconnects on its own.</p></div></div>
 
@@ -713,6 +746,32 @@ async function choosePick(x){
   $('pickDlg').close();
   await cmd('set-movie',JSON.stringify(Object.assign({target:pk.target},pk.part?{part:pk.part}:{},x)));   // the result shows up as a note from Rip Station
 }
+
+// ---- "What is this disc?": tell Rip Station it guessed wrong (one movie, several, or a TV show's season and disc)
+function kindPick(){ const c=document.querySelector('#kindForm input[name=kind]:checked'); return c?c.value:'' }
+function kindTv(){ $('kindTv').classList.toggle('on',kindPick()==='tv') }
+document.addEventListener('click',e=>{ const b=e.target.closest('[data-kind]'); if(!b||b.closest('#kindDlg')) return; openKind() });
+function openKind(){
+  const r=(S&&S.rip)||{}, d=r.disc||{};
+  const now=d.kind==='TV show'?'tv':d.films?'movies':d.kind==='Movie'?'movie':'';
+  document.querySelectorAll('#kindForm input[name=kind]').forEach(x=>x.checked=x.value===now);
+  $('kindShow').value=nice(d.show||'')||''; $('kindSeason').value=d.season!=null?d.season:''; $('kindDisc').value=d.discNo||1;
+  kindTv(); $('kindDlg').showModal();
+}
+document.querySelectorAll('#kindForm input[name=kind]').forEach(x=>x.addEventListener('change',kindTv));
+$('kindNo').onclick=()=>$('kindDlg').close();
+$('kindAuto').onclick=async()=>{ $('kindDlg').close(); await cmd('set-kind',JSON.stringify({kind:'auto'})) };
+$('kindForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const k=kindPick(); if(!k){ toast('warn','Pick one of the three.'); return }
+  const a={kind:k};
+  if(k==='tv'){
+    a.show=$('kindShow').value.trim(); a.season=$('kindSeason').value; a.disc=$('kindDisc').value||1;
+    if(!a.show||a.season===''){ toast('warn','Enter the show name and the season.'); return }
+  }
+  $('kindDlg').close();
+  await cmd('set-kind',JSON.stringify(a));
+});
 
 // ---- light / dark: follows the device until you pick one
 const mq=window.matchMedia('(prefers-color-scheme: light)');
@@ -991,6 +1050,7 @@ function renderStage(){
     h='<p class="phase'+(r.phase==='deciding'?'':' live')+'"><i></i>'+ph+'</p><h1 class="title" dir="auto">'+esc(d.pick?d.pick.name:nice(d.name))+'</h1>'+(sp.length?'<ul class="bill">'+sp.map(x=>'<li>'+(x[0]?'<small>'+esc(x[0])+'</small>':'')+esc(x[1])+'</li>').join('')+'</ul>':'');
     if(d.kind==='Movie'&&d.films) h+='<p class="films">This disc holds '+d.films.length+' movies. Each one is ripped and filed on its own.'+(d.films.every(f=>f.pick)?'':' Pick each one so it gets the right name.')+'</p><div class="pickrow">'+d.films.map(f=>'<button class="btn sm" data-pick="disc" data-part="'+f.n+'" data-mins="'+f.minutes+'" data-q="'+esc(f.pick?f.pick.name+(f.pick.year?' '+f.pick.year:''):nice(d.show||d.name).replace(/\s*\b(movies?|films?)\b.*$/i,''))+'">'+ic('magnifyingGlass')+'<span class="t">'+(f.pick?esc(f.pick.name):'Pick movie '+f.n)+'</span></button>').join(' ')+'</div>';
     else if(d.kind==='Movie') h+='<div class="pickrow"><button class="btn sm" data-pick="disc" data-q="'+esc(d.pick?d.pick.name+(d.pick.year?' '+d.pick.year:''):nice(d.name))+'">'+ic('magnifyingGlass')+'<span class="t">'+(d.pick?'Change movie':'Not this movie?')+'</span></button>'+(d.pick?'<small>Picked by you</small>':'')+'</div>';
+    if(!fam) h+='<div class="kindrow"><button class="btn sm quiet" type="button" data-kind="1">'+ic('disc')+'<span class="t">'+(d.told?'Change what this disc is':'Wrong kind of disc?')+'</span></button>'+(d.told?'<small>Set by you: '+esc(d.told)+'</small>':'')+'</div>';
     if(d.pokemon) h+='<p class="pk"><i class="pball" role="img" aria-label="Pokémon"></i><span>'+(/^dvd/.test(art.dataset.media)?'<b>Pokémon DVD.</b> Once it\'s filed, each episode goes to the Upscaler for a 1080p version.':'<b>Pokémon.</b> Not a DVD, so it won\'t be upscaled.')+'</span></p>';
     h+=fmtHTML(d.formats,art.dataset.fmt);
     if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:'Skip this disc'})+'</div></div>';
@@ -1021,7 +1081,8 @@ function renderStage(){
     else if(r.phase==='stopped'){ hd='Stopped' }
     else { hd='Insert a disc'; p='Movies and shows are ripped and filed for Jellyfin. Discs you recorded yourself are saved to Home Stuff.' }
     key='idle|'+hd;
-    h='<h1 class="title">'+hd+'</h1>'+(p?'<p class="lead">'+esc(p)+'</p>':'')+(b?'<div class="acts">'+btn({cmd:'force',label:b,icon:'play',cls:'go'})+'</div>':'')+
+    const kb=r.phase==='disc'&&r.volume&&['failed','cancelled','already','paused'].includes(r.idle)?'<button class="btn quiet" type="button" data-kind="1">'+ic('disc')+'<span class="t">Wrong kind of disc?</span></button>':'';
+    h='<h1 class="title">'+hd+'</h1>'+(p?'<p class="lead">'+esc(p)+'</p>':'')+(b||kb?'<div class="acts">'+(b?btn({cmd:'force',label:b,icon:'play',cls:'go'}):'')+kb+'</div>':'')+
       (r.discsDone?'<p class="lead sm">'+plural(r.discsDone,'disc')+' ripped since Rip Station started</p>':'');
     disc.rateT=0; disc.pT=(r.phase==='disc'&&(!r.idle||r.idle==='already'))?100:0;
   }
