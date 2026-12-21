@@ -31,6 +31,11 @@ for rel, data in (('BDMV/PLAYLIST/00000.mpls', b'MPLS0200' + b'\x00' * 40 + b'00
                   ('BDMV/CLIPINF/00102.clpi', b'c'), ('BDMV/index.bdmv', b'i'), ('AACS/Unit_Key_RO.inf', b'k')):
     open(os.path.join(disc_dir, rel), 'wb').write(data)
 
+check('no certificate: unknown', rs.bus_encrypted(disc_dir), None)
+open(os.path.join(disc_dir, 'AACS', 'Content000.cer'), 'wb').write(b'\x00\x80rest')
+check('4K-style certificate: locked between drive and computer', rs.bus_encrypted(disc_dir), True)
+open(os.path.join(disc_dir, 'AACS', 'Content000.cer'), 'wb').write(b'\x00\x00rest')
+check('regular certificate: not locked', rs.bus_encrypted(disc_dir), False)
 check('playlist clips', rs.playlist_clips(os.path.join(disc_dir, 'BDMV/PLAYLIST/00000.mpls')), ['00102'])
 check('not a playlist', rs.playlist_clips(os.path.join(disc_dir, 'BDMV/index.bdmv')), [])
 
@@ -76,7 +81,7 @@ rs.rip_disc(disc['name'] + '|1')
 d = rs.S['disc']
 check('both titles ripped', [r['status'] for r in d['titles']], ['done', 'done'])
 check('copied only what movie 2 needs, plus the key file', seen.get('files'),
-      sorted(['AACS/Unit_Key_RO.inf', 'BDMV/CLIPINF/00102.clpi', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00800.mpls',
+      sorted(['AACS/Content000.cer', 'AACS/Unit_Key_RO.inf', 'BDMV/CLIPINF/00102.clpi', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00800.mpls',
               'BDMV/STREAM/00102.m2ts', 'BDMV/index.bdmv', 'discatt.dat']))
 check('made from the copy, the same playlist', seen.get('made_from'), (True, '0'))
 q = []

@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.22.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.22.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2725,6 +2725,22 @@ def playlist_clips(mpls):
     return out
 
 
+def bus_encrypted(root):
+    """True when a Blu-ray's content certificate says its video is also locked between the drive and the computer
+    (AACS bus encryption: every 4K Ultra HD Blu-ray, some regular ones). A plain file copy of such a disc can never
+    be unlocked afterwards, so Method 2 can't help. None when there's no certificate to read."""
+    for n in ('Content000.cer', 'Content001.cer', 'CONTENT000.CER', 'CONTENT001.CER'):
+        p = os.path.join(root, 'AACS', n)
+        try:
+            with open(p, 'rb') as f:
+                head = f.read(2)
+        except Exception:
+            continue
+        if len(head) == 2:
+            return bool(head[1] & 0x80)
+    return None
+
+
 def get_discatt(work):
     """Lets MakeMKV write its small disc key file (discatt.dat) for the disc in the drive, by starting a backup that
     isn't unlocked and stopping it as soon as the file is there. Returns the file's path in work, or None."""
@@ -2812,6 +2828,14 @@ def rip_from_copy(t, stage, want_path, show):
         show('Method 2, step 1 of 3: getting the disc key' if bd else 'Method 2: getting ready', 0)
         add_event('info', "Method 1 didn't work for title #%d - trying Method 2: copying the disc's files and making it from the copy" % t['id'])
         drive_ready()
+        if bd:
+            mnt = mount_disc()
+            locked = bus_encrypted(mnt) if mnt else None
+            umount_disc()
+            if locked:
+                add_event('warn', "Method 2 can't help with this disc: it locks its video between the drive and the NAS (every 4K disc does), "
+                                  "so a copy of its files can't be unlocked")
+                return None
         if bd and not get_discatt(work):
             add_event('warn', "Method 2: MakeMKV didn't write the disc key file - can't make it from a copy")
             return None

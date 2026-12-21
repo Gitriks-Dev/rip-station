@@ -11,6 +11,10 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.22.2] - 2026-12-21
+### Changed
+- Method 2 first checks whether a Blu-ray locks its video between the drive and the NAS (every 4K Ultra HD disc does, and a few regular ones). A plain copy of such a disc can never be unlocked, so Rip Station now says so right away instead of spending an hour copying the disc for nothing.
+
 ## [24.22.1] - 2026-12-21
 ### Changed
 - Method 2 shows all its progress on the page: which of its three steps it's on (getting the disc key, copying the disc, making the movie from the copy), how many GB are done out of how many, the speed, the time left and the overall percent.
