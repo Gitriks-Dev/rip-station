@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.24.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.25.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2938,6 +2938,169 @@ def rip_from_copy(t, stage, want_path, show):
         shutil.rmtree(work, ignore_errors=True)
 
 
+M3_DIR = '.method3'          # Method 3 saves the whole disc here first, then keeps the titles that came out right
+M3_EXTRA = 0.25              # skip Method 3 when it would also rip this much more than the picked titles (Play All, extras)
+
+
+def m3_title_of(name, files):
+    """The title id a file from MakeMKV's whole-disc run belongs to: by the file name MakeMKV listed for each title,
+    else by the '_t07.mkv' at the end of its name. None if it's neither."""
+    if name in files:
+        return files[name]
+    m = re.search(r'_t(\d+)\.mkv$', name, re.I)
+    return int(m.group(1)) if m else None
+
+
+def m3_skip_reason(disc, plan, home):
+    """Why Method 3 isn't used for this disc, or '' when it is. It makes MakeMKV save every title on the disc in one
+    run, so it only pays off when the picked titles are (nearly) all the disc holds."""
+    if home:
+        return 'family discs are ripped clip by clip'
+    picked = plan['titles']
+    if len(picked) < 2:
+        return 'it has only one title to rip'
+    ids = {t['id'] for t in picked}
+    want = sum(t['bytes'] for t in picked) or 1.0
+    extra = sum(t['bytes'] for t in disc['titles'] if t['id'] not in ids)
+    if extra > M3_EXTRA * want:
+        return 'it would also rip %.0f GB of other titles (a Play All or extras), which takes longer than it saves' % (extra / 2**30)
+    return ''
+
+
+def m3_complete(path, t, failed, cut_off_last):
+    """True when a file from the whole-disc run holds the whole title: MakeMKV didn't report it as failed, it isn't
+    the file being written when the run was cut off, it's about as big as the disc said, and it plays as long."""
+    if t['id'] in failed or cut_off_last:
+        return False
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if t.get('bytes') and size < 0.8 * t['bytes']:
+        return False
+    if t.get('dur') and shutil.which('ffprobe'):
+        try:
+            secs = chapter_starts(path)[1]
+        except Exception:
+            secs = 0
+        if abs(secs - t['dur']) > max(5.0, 0.02 * t['dur']):
+            return False
+    return True
+
+
+def rip_whole_disc(disc, plan, stage, rows, d, minlen, share, base_bytes, total_bytes):
+    """Method 3: MakeMKV saves every title of the disc in one run, so it reads the disc once instead of once per
+    title (about a minute per Tom and Jerry short, Dec 2026). Titles that came out whole move into the work folder
+    and count as ripped; any other title is ripped on its own afterwards, the usual way. Returns {title id: seconds}."""
+    sub = os.path.join(stage, M3_DIR)
+    shutil.rmtree(sub, ignore_errors=True)
+    make_dirs(sub, share)
+    picked = {t['id']: (t, rows[n]) for n, t in enumerate(plan['titles'])}
+    files = {t['file']: t['id'] for t in disc['titles'] if t.get('file')}
+    seen = {}                                     # title id -> when its file appeared
+    win = []
+    t0 = time.time()
+    d.update(method=3, prep=None)
+    add_event('info', 'Method 3: saving all %d titles in one go, reading the disc once' % len(picked))
+
+    def sizes():
+        out = {}
+        for x in os.listdir(sub):
+            tid = m3_title_of(x, files) if x.lower().endswith('.mkv') else None
+            if tid is not None:
+                try: out[tid] = os.path.getsize(os.path.join(sub, x))
+                except OSError: pass
+        return out
+
+    def prog(cur, tot, secs):
+        try:
+            have = sizes()
+        except Exception:
+            have = {}
+        now = time.time()
+        for tid in have:
+            seen.setdefault(tid, now)
+        current = max(have) if have else None
+        done = 0.0
+        for tid, (t, row) in picked.items():
+            got = have.get(tid)
+            if got is None:
+                continue
+            if tid == current:
+                row.update(status='ripping', note='Method 3', pct=round(min(100.0, 100.0 * got / max(1.0, t['bytes'])), 2))
+                done += min(got, t['bytes'])
+            else:
+                row.update(status='done', note='Method 3, checked at the end', pct=100, gb=round(got / 2**30, 1),
+                           secs=round(now - seen[tid]))
+                done += t['bytes']
+        n_done = sum(1 for tid in have if tid in picked and tid != current)
+        d['index'] = min(len(picked), n_done + 1)
+        if not have:
+            d['step'] = 'Method 3: scanning the disc once for all titles'
+        else:
+            d['step'] = 'Method 3: all titles in one go (%d of %d saved)' % (n_done, len(picked))
+        all_frac = (base_bytes + done) / total_bytes
+        d['pct'] = round(100 * min(1.0, all_frac), 2)
+        total_written = sum(have.values())
+        win.append((now, total_written, all_frac))
+        while len(win) > 2 and now - win[0][0] > 25:
+            win.pop(0)
+        dt = now - win[0][0]
+        if dt >= 5:
+            mbps = round((total_written - win[0][1]) / 2**20 / dt, 1)
+            if current in picked:
+                picked[current][1]['mbps'] = mbps
+            da = all_frac - win[0][2]
+            d['eta'] = round((1 - all_frac) * dt / da) if da > 0 else -1
+        poll_cmds_during_rip()
+
+    try:
+        lines, code, secs = run_makemkv(['mkv', 'dev:' + DRIVE, 'all', sub], prog, minlen)
+    finally:
+        d['step'] = None
+    failed = set()
+    for l in lines:
+        m = re.search(r'Failed to save title (\d+)', l)
+        if m:
+            failed.add(int(m.group(1)))
+    whole = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines) and not R.cancel and not R.switch
+    have = sizes()
+    last = max(have) if have else None
+    made = {}
+    if not R.cancel:
+        for tid, (t, row) in picked.items():
+            name = next((x for x in os.listdir(sub) if m3_title_of(x, files) == tid), None)
+            src = os.path.join(sub, name) if name else None
+            if src and m3_complete(src, t, failed, cut_off_last=(not whole and tid == last)):
+                want = '%s_t%02d.mkv' % (d.get('label') or disc['name'], tid)
+                dst = os.path.join(stage, want)
+                os.replace(src, dst)
+                own_like(dst, share)
+                append_line(DONE_TITLES, '%s|%d' % (want, os.path.getsize(dst)))
+                try:
+                    made[tid] = max(1.0, os.path.getmtime(dst) - seen.get(tid, t0))
+                except OSError:
+                    made[tid] = 1.0
+            else:
+                row.update(status='queued', pct=0, eta=-1, mbps=0,
+                           note="Method 3 didn't get it whole - ripping it on its own next" if not R.switch else '')
+    shutil.rmtree(sub, ignore_errors=True)
+    if R.cancel:
+        for t, row in picked.values():
+            if row['status'] == 'ripping':
+                row['status'] = 'cancelled'
+        raise Cancelled()
+    missed = len(picked) - len(made)
+    if R.switch:
+        add_event('info', 'Method 3 stopped on the page with %d of %d titles saved - the rest go one by one' % (len(made), len(picked)))
+    elif missed:
+        add_event('warn', 'Method 3 saved %d of %d titles in %s; the other %d will be ripped one by one (%s)'
+                  % (len(made), len(picked), fmt_time(secs), missed, ' | '.join(last_messages(lines))))
+    else:
+        add_event('ok', 'Method 3 saved all %d titles in %s' % (len(made), fmt_time(secs)))
+    return made
+
+
 def file_early(stage, label, kind, d, made, share):
     """On a disc that holds several movies, sends each ripped movie that you've picked off to be filed right away,
     while the rest of the disc rips. It moves to a work folder of its own ('<disc> - movie N') with a job of its own,
@@ -3014,7 +3177,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
     R.cancel = False
     R.decision = None
     R.cur_row = None
-    R.method, R.switch = 1, False                # every disc starts with Method 1 unless it's switched on the page
+    # every disc starts with Method 1 unless it's switched on the page; Method 3, once picked, stays on for the next discs
+    R.method, R.switch = (3 if get_settings().get('method3') else 1), False
     EP['ctx'] = None
     vol = disc_id.split('|')[0]
     add_event('info', 'Disc detected: ' + vol)
@@ -3023,6 +3187,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
                  'eta': -1, 'readPct': 0, 'coverage': None, 'minutes': 0, 'gb': 0, 'index': 0, 'count': 0,
                  'show': '', 'season': None, 'discNo': None, 'epRange': '', 'epNote': '', 'twoDisc': 0}
     d = S['disc']
+    if R.method == 3:
+        d['want'] = 3
     ensure_key()
 
     R.verbose = False
@@ -3223,6 +3389,34 @@ def rip_disc(disc_id, home=False, home_guess=False):
             filed_early += file_early(stage, label, kind, d, made, share)
         except Exception as e:
             add_event('warn', "Couldn't send a finished movie off to be filed yet (%s) - it will be filed with the disc" % e)
+    m3 = {}                                       # Method 3: title id -> seconds, for the titles its one run saved
+    m3_tried = [False]
+    def method3():
+        m3_tried[0] = True
+        R.switch = False
+        why = m3_skip_reason(disc, plan, home)
+        if not why and any((os.path.exists(os.path.join(stage, '%s_t%02d.mkv' % (label, t['id']))) and
+                            title_done('%s_t%02d.mkv' % (label, t['id']), os.path.getsize(os.path.join(stage, '%s_t%02d.mkv' % (label, t['id'])))))
+                           or (films and early_filed(label, t['id'])) for t in plan['titles']):
+            why = 'some titles were already ripped on an earlier try, so the rest go one by one'
+        if why:
+            d['m3note'] = "Method 3 isn't used on this disc: " + why + '.'
+            add_event('info', "Method 3 isn't used on this disc: " + why)
+            return
+        d['m3note'] = ''
+        try:
+            m3.update(rip_whole_disc(disc, plan, stage, rows, d, minlen, share, done_bytes, total_bytes))
+        finally:
+            d['method'] = None
+        first = next((t for t in plan['titles'] if t['id'] in m3), None)
+        if first:
+            try:
+                apply_probe(os.path.join(stage, '%s_t%02d.mkv' % (label, first['id'])), d, first['id'],
+                            disc_formats(first.get('streams')), final=True)
+            except Exception:
+                pass
+    if R.method == 3:
+        method3()
     rip_t0 = time.time()
     for i, t in enumerate(plan['titles'], 1):
         row = rows[i - 1]
@@ -3241,6 +3435,17 @@ def rip_disc(disc_id, home=False, home_guess=False):
             filed_early += 1
             done_bytes += expect
             continue
+        if tid in m3 and os.path.exists(want_path):             # saved by Method 3's one run
+            size = os.path.getsize(want_path)
+            row.update(status='done', pct=100, eta=0, note='Method 3', secs=round(m3[tid]), gb=round(size / 2**30, 1),
+                       mbps=round(size / 2**20 / max(1.0, m3[tid]), 1))
+            add_event('ok', 'Title %d/%d ripped with Method 3: %.1f GB' % (i, len(ids), size / 2**30))
+            made.append({'name': want, 'dur': t['dur'], 'id': tid})
+            if films:
+                made[-1]['film'] = i
+            done_bytes += expect
+            early()
+            continue
         # Resume: keep a complete rip of this title from an earlier try of this disc
         if os.path.exists(want_path) and title_done(want, os.path.getsize(want_path)):
             row.update(status='kept', pct=100, note='already ripped earlier', gb=round(os.path.getsize(want_path) / 2**30, 1))
@@ -3257,6 +3462,16 @@ def rip_disc(disc_id, home=False, home_guess=False):
         f = None
         R.switch = False
         while True:
+            if R.switch and R.method == 3:              # Method 3 was picked on the page before anything was ripped
+                R.switch = False
+                f = None
+                if not m3_tried[0]:
+                    method3()
+                    R.switch = False                    # a pick of Method 1 during Method 3's run goes on from here
+                    if tid in m3 and os.path.exists(want_path):
+                        f, secs = want_path, m3[tid]
+                        row['note'] = 'Method 3'
+                        break
             if R.method != 2 or home:
                 d['method'] = None if home else 1     # home recordings have no Method 2
                 # Method 1 rips straight from the drive. Ripping again at a lower speed rarely helped (the drive doesn't
@@ -3330,12 +3545,12 @@ def rip_disc(disc_id, home=False, home_guess=False):
                         row['status'] = 'cancelled'
                         set_read_speed(None)
                         raise Cancelled()
-                    if R.switch:                                 # Method 2 was picked on the page: stop here and go to it
+                    if R.switch:                                 # Method 2 or 3 was picked on the page: stop here and go to it
                         if f:
                             try: os.remove(f)
                             except Exception: pass
                         f = None
-                        add_event('info', 'Switched to Method 2 for title #%d' % tid)
+                        add_event('info', 'Switched to Method %d for title #%d' % (R.method, tid))
                         break
                     saved = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines)
                     if f and (not saved or (expect > 0 and os.path.getsize(f) < 0.4 * expect)):
@@ -3348,6 +3563,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
                     else:
                         break
                 set_read_speed(None)
+                if R.switch and R.method == 3 and not R.cancel:
+                    continue
             if not f and not home and not R.cancel:
                 R.switch = False
                 d['method'] = 2
@@ -3362,7 +3579,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
                         d['pct'] = round(100 * (done_bytes + frac * expect) / total_bytes, 2)
                     d['eta'] = eta
                     poll_cmds_during_rip()
-                    if R.switch and R.method == 1:
+                    if R.switch and R.method in (1, 3):
                         raise SwitchMethod()
                 try:
                     f = rip_from_copy(t, stage, want_path, show)     # read the disc's files the ordinary way instead
@@ -3371,6 +3588,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
                 finally:
                     d['step'] = None
                 secs = time.time() - fb0
+                if not f and R.switch and R.method == 3 and not R.cancel:
+                    continue
                 if not f and R.switch and R.method == 1 and not R.cancel:
                     R.switch = False
                     add_event('info', 'Switched back to Method 1 for title #%d' % tid)
@@ -7785,20 +8004,33 @@ def stop_now(and_eject):
 
 
 def switch_method(arg):
-    """The Method 1 / Method 2 switch on the page. The pick holds for the rest of this disc; a title that's ripping
-    stops and goes on with the picked method."""
-    if arg not in ('1', '2'):
+    """The Method 1 / 2 / 3 switch on the page. A pick of Method 1 or 2 holds for the rest of this disc; a title that's
+    ripping stops and goes on with the picked method. Method 3 (the whole disc in one run) stays on for the next discs
+    until Method 1 or 2 is picked; on a disc that already has titles ripped it starts with the next disc."""
+    if arg not in ('1', '2', '3'):
         return 'unknown method'
     want = int(arg)
     d = S.get('disc') or {}
     if S.get('phase') not in ('reading', 'deciding', 'ripping') or not d:
         return 'nothing is ripping'
+    s = get_settings()
+    if bool(s.get('method3')) != (want == 3):
+        s['method3'] = want == 3
+        save_settings(s)
+    if want != 3:
+        d.pop('m3note', None)
+    if want == 3 and R.method != 3 and any(r.get('status') in ('done', 'kept') for r in d.get('titles') or []):
+        d['want'] = 3
+        d['m3note'] = 'Method 3 starts with the next disc, since this one already has titles ripped.'
+        add_event('info', 'Method 3 picked on the page - it starts with the next disc, since this one already has titles ripped')
+        return None
+    d['want'] = want
     if R.method == want and not R.switch:
         return None
     R.method = want
-    d['want'] = want
     running = d.get('method')
-    add_event('info', 'Method %d picked on the page' % want + (' - switching now' if running and running != want else ' for the rest of this disc'))
+    add_event('info', 'Method %d picked on the page' % want + (' - switching now' if running and running != want else ' for the rest of this disc')
+              + (' (it stays on for the next discs too)' if want == 3 else ''))
     if running and running != want:
         R.switch = True
         kill_makemkv()

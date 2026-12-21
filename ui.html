@@ -902,15 +902,17 @@ function renderTop(){
   html($('railX'),ic('x'));
 }
 
-// ---- Method 1 / Method 2: pick how this disc is ripped; hover (or focus) a method to see its steps
+// ---- Method 1 / 2 / 3: pick how this disc is ripped; hover (or focus) a method to see its steps
 const METHOD_TIPS={
   1:'Method 1: straight from the disc\n1. MakeMKV reads the movie from the drive and unlocks it as it goes.\n2. It saves the movie file on the NAS.\nFastest, and works for most discs.',
-  2:'Method 2: from a copy of the disc\n1. Get the disc key: MakeMKV starts a backup just long enough to write its small key file.\n2. Copy the disc: the movie\'s files are copied off the disc the ordinary way, like any files.\n3. Make the movie: MakeMKV makes it from the copy on the NAS, without the drive. The copy is then deleted.\nHelps when the drive keeps failing at one spot. Discs that lock their video between the drive and the NAS (every 4K disc) probably won\'t work.'};
+  2:'Method 2: from a copy of the disc\n1. Get the disc key: MakeMKV starts a backup just long enough to write its small key file.\n2. Copy the disc: the movie\'s files are copied off the disc the ordinary way, like any files.\n3. Make the movie: MakeMKV makes it from the copy on the NAS, without the drive. The copy is then deleted.\nHelps when the drive keeps failing at one spot. Discs that lock their video between the drive and the NAS (every 4K disc) probably won\'t work.',
+  3:'Method 3: the whole disc in one go\nFor discs with lots of short titles, like cartoons or episodes.\n1. MakeMKV reads the disc once and saves every title in one run, instead of reading the disc again before each title (about a minute each).\n2. Rip Station checks each title, and any that didn\'t come out whole is ripped again on its own with Method 1.\nIt stays on for the next discs until you pick Method 1 or 2. Not used on discs that also hold a long Play All or extras.'};
 function methodSwitch(d){
   const want=String(d.want||1), run=d.method?String(d.method):'';
-  return '<div class="methods"><small>Rip with</small><div class="seg" role="group" aria-label="Rip with">'+['1','2'].map(m=>
+  const note=want==='3'?(d.m3note||(run==='3'?'':'Stays on for the next discs')):'';
+  return '<div class="methods"><small>Rip with</small><div class="seg" role="group" aria-label="Rip with">'+['1','2','3'].map(m=>
     '<button type="button" data-cmd="method" data-arg="'+m+'" aria-pressed="'+(want===m)+'"'+(run===m?' class="run"':'')+' data-tip="'+esc(METHOD_TIPS[m])+'" aria-description="'+esc(METHOD_TIPS[m])+'">Method '+m+'</button>').join('')+
-    '</div>'+(run&&run!==want?'<small>switching…</small>':'')+'</div>';
+    '</div>'+(run&&run!==want&&!(want==='3'&&run==='1')?'<small>switching…</small>':note?'<small>'+esc(note)+'</small>':'')+'</div>';
 }
 function seg(cmdName,cur,opts){ return '<div class="seg">'+opts.map(o=>'<button data-cmd="'+cmdName+'" data-arg="'+o[0]+'" aria-pressed="'+(cur===o[0])+'">'+esc(o[1])+'</button>').join('')+'</div>' }
 function jfGroup(jf){

@@ -11,6 +11,13 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.25.0] - 2026-12-21
+
+### Added
+- **Method 3: the whole disc in one go.** A new button next to Method 1 and Method 2, made for discs full of short titles like the Tom and Jerry box set. Until now MakeMKV read the whole disc again before every short, about a minute each time, which added roughly 20 minutes to a 24-short disc. Method 3 has MakeMKV read the disc once and save every short in one run. Rip Station then checks each short, and any that didn't come out whole is ripped again on its own with Method 1, so one bad spot still costs only that short. The list on the page still shows each short as it's saved.
+- Method 3 is off unless you pick it. Picked while the first short is still ripping, it switches straight away; picked later in a disc, it starts with the next disc. Once picked it stays on for the next discs (also after a restart) until you pick Method 1 or 2. It isn't used on discs where it would also have to rip a long Play All or extras, on single movies or on family discs; the page says so when that happens.
+- It only saves the time spent re-reading the disc. The copying itself goes as fast as the drive reads.
+
 ## [24.24.2] - 2026-12-21
 
 ### Fixed
