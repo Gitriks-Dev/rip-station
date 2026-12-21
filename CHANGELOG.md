@@ -11,6 +11,10 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.22.0] - 2026-12-21
+### Changed
+- Ripping now has two methods instead of "try 2" and "try 3". **Method 1** rips straight from the disc, once. If it fails, **Method 2** copies the disc's files the ordinary way and makes the title from that copy (the trick from 24.21.0), for DVDs as well as Blu-rays, wherever the disc fails. The page and the log say which method is running. Ripping the same title again more slowly rarely helped, so those extra tries are gone.
+
 ## [24.21.0] - 2026-12-21
 ### Added
 - When the drive can't rip a movie on a Blu-ray (it keeps failing at the same spot, like the second movie on Pokémon Black and White disc 1), Rip Station now tries another way before giving up: it copies that movie's files off the disc the ordinary way, gets MakeMKV's small key file for the disc, and makes the movie from the copy on the NAS. The page shows "copying the disc" and then "making it from the copy". The copy is deleted afterwards. The trick was worked out by hand on this disc first.

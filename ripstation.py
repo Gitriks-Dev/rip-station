@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.21.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.22.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2774,7 +2774,7 @@ def copy_disc_files(src, work, clips, row):
     for root, dirs, names in os.walk(src):
         rel = os.path.relpath(root, src)
         parts = [] if rel == '.' else rel.replace('\\', '/').split('/')
-        if [x.upper() for x in parts[:2]] == ['BDMV', 'STREAM']:
+        if clips and [x.upper() for x in parts[:2]] == ['BDMV', 'STREAM']:
             if len(parts) > 2:                                   # SSIF (3D) and the like
                 continue
             names = [n for n in names if not clips or os.path.splitext(n)[0] in clips]
@@ -2804,39 +2804,45 @@ def copy_disc_files(src, work, clips, row):
 
 
 def rip_from_copy(t, stage, want_path, row):
-    """The fallback when the drive can't rip a Blu-ray title directly: copy the disc's files the ordinary way, add
-    MakeMKV's disc key file (discatt.dat), and make the title from that copy, which needs no drive. MakeMKV's direct
-    read gave up on Pokémon Black and White disc 1's second movie (where the disc's second layer starts) while a
-    plain file copy of it was fine. Returns the made file, or None."""
+    """Method 2, when Method 1 (ripping straight from the drive) fails: copy the disc's files the ordinary way and
+    make the title from that copy, which needs no drive. A Blu-ray also needs MakeMKV's disc key file (discatt.dat)
+    next to the copy. MakeMKV's direct read gave up on Pokémon Black and White disc 1's second movie while a plain
+    file copy of it was fine. Returns the made file, or None."""
     work = os.path.join(stage, '.discfiles')
     shutil.rmtree(work, ignore_errors=True)
+    bd = str(t.get('src') or '').lower().endswith('.mpls')
     try:
-        row.update(status='ripping', pct=0, eta=-1, mbps=0, note='getting the disc key')
-        add_event('info', "Trying another way: copying the disc's files and making title #%d from the copy" % t['id'])
+        row.update(status='ripping', pct=0, eta=-1, mbps=0, note='Method 2: getting ready')
+        add_event('info', "Method 1 didn't work for title #%d - trying Method 2: copying the disc's files and making it from the copy" % t['id'])
         drive_ready()
-        if not get_discatt(work):
-            add_event('warn', "MakeMKV didn't write the disc key file - can't make it from a copy")
+        if bd and not get_discatt(work):
+            add_event('warn', "Method 2: MakeMKV didn't write the disc key file - can't make it from a copy")
             return None
         mnt = mount_disc()
-        if not mnt or not os.path.isdir(os.path.join(mnt, 'BDMV')):
-            add_event('warn', "Couldn't open the disc's files to copy them")
+        top = 'BDMV' if bd else 'VIDEO_TS'
+        if not mnt or not os.path.isdir(os.path.join(mnt, top)):
+            add_event('warn', "Method 2: couldn't open the disc's files to copy them")
             return None
         try:
-            clips = playlist_clips(os.path.join(mnt, 'BDMV', 'PLAYLIST', t.get('src') or '')) if t.get('src') else []
-            need = sum(os.path.getsize(os.path.join(mnt, 'BDMV', 'STREAM', n)) for n in os.listdir(os.path.join(mnt, 'BDMV', 'STREAM'))
-                       if os.path.isfile(os.path.join(mnt, 'BDMV', 'STREAM', n)) and (not clips or os.path.splitext(n)[0] in clips))
+            clips = playlist_clips(os.path.join(mnt, 'BDMV', 'PLAYLIST', t['src'])) if bd else []
+            if bd:
+                sdir = os.path.join(mnt, 'BDMV', 'STREAM')
+                need = sum(os.path.getsize(os.path.join(sdir, n)) for n in os.listdir(sdir)
+                           if os.path.isfile(os.path.join(sdir, n)) and (not clips or os.path.splitext(n)[0] in clips))
+            else:
+                need = path_size(mnt)
             if shutil.disk_usage(stage).free < need * 2.1:
                 add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
                 return None
-            row['note'] = 'copying the disc'
+            row['note'] = 'Method 2: copying the disc'
             add_event('info', 'Copying %s from the disc (%.1f GB)' % ('video file ' + ', '.join(c + '.m2ts' for c in clips) if clips else 'all its files', need / 2**30))
             copy_disc_files(mnt, work, clips, row)
         finally:
             umount_disc()
-        row.update(pct=0, eta=-1, mbps=0, note='making it from the copy')
+        row.update(pct=0, eta=-1, mbps=0, note='Method 2: making it from the copy')
         lines, _code, _secs = run_makemkv(['info', 'file:' + work])
         found = parse_info(lines)['titles']
-        same = [x for x in found if t.get('src') and x.get('src') == t['src']] or \
+        same = [x for x in found if bd and x.get('src') == t['src']] or \
                sorted([x for x in found if abs(x['dur'] - t['dur']) <= 3], key=lambda x: abs(x['dur'] - t['dur']))
         if not same:
             add_event('warn', "The copy didn't show title #%d (%d min)" % (t['id'], round(t['dur'] / 60)))
@@ -2852,10 +2858,10 @@ def rip_from_copy(t, stage, want_path, row):
             for x in new:
                 try: os.remove(os.path.join(stage, x))
                 except Exception: pass
-            add_event('warn', 'Making it from the copy failed too: %s' % ' | '.join(last_messages(lines)))
+            add_event('warn', 'Method 2 failed too: %s' % ' | '.join(last_messages(lines)))
             return None
         os.replace(os.path.join(stage, new[0]), want_path)
-        add_event('ok', 'Title #%d made from a copy of the disc' % t['id'])
+        add_event('ok', 'Title #%d made with Method 2, from a copy of the disc' % t['id'])
         return want_path
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -3177,13 +3183,15 @@ def rip_disc(disc_id, home=False, home_guess=False):
         for x in clear_partials(stage):
             add_event('info', 'Removed %s, left half-written by a rip that was cut off' % x)
         f = None
-        speeds = list(CAREFUL_SPEEDS) if careful else [None] + list(CAREFUL_SPEEDS)
+        # Method 1 rips straight from the drive. Ripping again at a lower speed rarely helped (the drive doesn't
+        # always take the speed it's given), so a title that fails goes to Method 2 instead: rip_from_copy below.
+        speeds = [CAREFUL_SPEEDS[0]] if careful else [None]
         for attempt, spd in enumerate(speeds, 1):
             row.update(status='ripping', pct=0, eta=-1, mbps=0)
             set_read_speed(spd)
-            row['note'] = ('reading slowly' + (' - try %d' % attempt if attempt > 1 else '')) if spd else ('try %d' % attempt if attempt > 1 else '')
-            add_event('info', 'Ripping title %d/%d (#%d, %d min)%s' % (i, len(ids), tid, row['minutes'],
-                      (' - try %d' % attempt if attempt > 1 else '') + (', reading slowly' if spd else '')))
+            row['note'] = 'Method 1' + (', reading slowly' if spd else '')
+            add_event('info', 'Ripping title %d/%d (#%d, %d min) - Method 1: straight from the disc%s' % (i, len(ids), tid, row['minutes'],
+                      ', reading slowly' if spd else ''))
             before = set(os.listdir(stage))
             win = []
             def prog(cur, tot, secs, row=row, expect=expect, before=before, win=win):
@@ -3257,7 +3265,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
             else:
                 break
         set_read_speed(None)
-        if not f and not home and str(t.get('src') or '').lower().endswith('.mpls'):   # a Blu-ray title
+        if not f and not home and not R.cancel:
             fb0 = time.time()
             f = rip_from_copy(t, stage, want_path, row)          # read the disc's files the ordinary way instead
             secs = time.time() - fb0
@@ -3265,8 +3273,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
             row['status'] = 'failed'
             mark_careful(disc_id)
             eject()
-            raise RuntimeError("Title %d didn't rip in %d tries, %s. The drive can't read one spot of this disc exactly. "
-                               "Clean it and try again; titles already ripped are kept." % (tid, len(speeds), 'all of them slowly' if careful else 'the last ones slowly'))
+            raise RuntimeError("Title %d didn't rip with Method 1 (straight from the disc) or Method 2 (from a copy of the disc's files). "
+                               "The drive can't read one spot of this disc. Clean it and try again; titles already ripped are kept." % tid)
         if os.path.basename(f) != want:
             os.replace(f, want_path)
             f = want_path
