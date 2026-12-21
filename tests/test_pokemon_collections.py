@@ -15,7 +15,7 @@ BOXES = {'og': {'Id': 'og', 'Name': 'Pokémon Collection', 'ProviderIds': {'Tmdb
 KIDS = {'og': ['m1', 'jir', 'deo', 'd2'], 'dp': ['d1', 'd2'], 'bw': ['b1'], 'hp': ['h1']}
 COLL = {'m1': '34055', 'jir': '34055', 'deo': '34055', 'd1': '661026', 'd2': '661026', 'b1': '661028', 'h1': '1241'}
 TMDB = {'jir': '36218', 'deo': '34065'}
-MOVIES = {i: {'Id': i, 'Name': 'Movie ' + i, 'Overview': 'keep me', 'LockData': i in ('jir', 'deo'),
+MOVIES = {i: {'Id': i, 'Name': 'Movie ' + i, 'Overview': 'keep me', 'Trickplay': {'x': {}}, 'LockData': i in ('jir', 'deo'),
               'ProviderIds': {'Tmdb': TMDB.get(i, '9' + i), 'TmdbCollection': c}} for i, c in COLL.items()}
 made = []
 
@@ -61,6 +61,10 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply(204)
         if p.startswith('/Items/'):
             i = p.split('/')[2]
+            if 'Trickplay' in body:                      # real Jellyfin: error 500 reading its own trickplay info back
+                return self.reply(500, {})
+            if any(f not in ('Name', 'Overview', 'Genres', 'Tags') for f in body.get('LockedFields') or []):
+                return self.reply(400, {})               # real Jellyfin: not a field that can be locked
             (BOXES if i in BOXES else MOVIES)[i] = body
             return self.reply(204)
         self.reply(404, {})
@@ -104,7 +108,7 @@ check('names', sorted(b['Name'] for b in BOXES.values()), sorted([
     'Pokémon: Original Series Collection', 'Pokémon: Diamond & Pearl Collection', 'Pokémon: Black & White Collection',
     'Harry Potter Collection', 'Pokémon: Advanced Generation Collection']))
 check('names locked, other locks kept', (BOXES['og']['LockedFields'], BOXES['bw']['LockedFields']),
-      (['Name', 'SortName'], ['Overview', 'Name', 'SortName']))
+      (['Name'], ['Overview', 'Name']))
 check('era order', [BOXES[b]['ForcedSortName'] for b in ('og', 'dp', 'bw')],
       ['Pokemon 01 Pokémon: Original Series Collection', 'Pokemon 03 Pokémon: Diamond & Pearl Collection',
        'Pokemon 04 Pokémon: Black & White Collection'])

@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.24.1] - 2026-12-21
+
+### Fixed
+- **The Pokémon collection names now actually get set.** Jellyfin turned down the change in 24.24.0 (it can't lock a sort name, and it trips over its own scrubbing-preview info on movies that have it), so nothing was renamed or moved. Both are fixed.
+
 ## [24.24.0] - 2026-12-21
 
 ### Added

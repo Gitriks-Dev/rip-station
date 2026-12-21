@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.24.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.24.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -6814,7 +6814,8 @@ def jf_pokemon_collections():
                 continue
             item['Name'] = want
             item['ForcedSortName'] = sort
-            item['LockedFields'] = locked + [f for f in ('Name', 'SortName') if f not in locked]
+            item['LockedFields'] = locked + ([] if 'Name' in locked else ['Name'])  # Jellyfin has no lock for the sort name
+            item.pop('Trickplay', None)
             jf_req('/Items/%s' % b['Id'], 'POST', body=item, token=tok, timeout=30)
             add_event('info', 'Jellyfin: collection %s is now %s' % (b.get('Name'), want), 'copy')
             changed += 1
@@ -6826,6 +6827,7 @@ def jf_pokemon_collections():
                     item = get('/Items/%s?userId=%s' % (k['Id'], uid))
                     item.setdefault('ProviderIds', {})['TmdbCollection'] = home
                     item['LockData'] = False
+                    item.pop('Trickplay', None)          # Jellyfin can't read its own trickplay info back (error 500)
                     jf_req('/Items/%s' % k['Id'], 'POST', body=item, token=tok, timeout=30)
                     ids = item['ProviderIds']
                 want = ids.get('TmdbCollection')
@@ -6839,9 +6841,10 @@ def jf_pokemon_collections():
                     made = jf_req('/Collections?Name=%s&Ids=%s' % (urllib.parse.quote(era[1]), k['Id']), 'POST', token=tok, timeout=30)
                     target = by_tmdb[want] = {'Id': made.get('Id'), 'Name': era[1], 'ProviderIds': {'Tmdb': want}}
                     t = get('/Items/%s?userId=%s' % (target['Id'], uid))
+                    t.pop('Trickplay', None)
                     t.setdefault('ProviderIds', {})['Tmdb'] = want
                     t.update(Name=era[1], ForcedSortName='Pokemon %02d %s' % (era[0] + 1, era[1]),
-                             LockedFields=['Name', 'SortName'])
+                             LockedFields=['Name'])
                     jf_req('/Items/%s' % target['Id'], 'POST', body=t, token=tok, timeout=30)
                     eras.append((target, era))
                 else:
