@@ -11,6 +11,16 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.23.0] - 2026-12-21
+### Added
+- A **Method 1 / Method 2** switch under "Stop this rip". Pick Method 2 and the title that's ripping stops and goes straight on with Method 2; the pick holds for the rest of the disc. Pick Method 1 during Method 2 to go back. Hover over (or tab to) a method to see its steps. The method that's running has a dot.
+
+### Fixed
+- Method 2 never got past its first step on the NAS: it asked MakeMKV for the disc key in a way MakeMKV refuses ("Backup source must start with disc:"). It now asks the right way, and the log says what MakeMKV answered if the key still doesn't come.
+
+### Changed
+- Method 2 no longer skips discs that lock their video between the drive and the NAS (every 4K disc). It warns that it will probably not work and tries anyway, so it can be tested on 4K discs.
+
 ## [24.22.2] - 2026-12-21
 ### Changed
 - Method 2 first checks whether a Blu-ray locks its video between the drive and the NAS (every 4K Ultra HD disc does, and a few regular ones). A plain copy of such a disc can never be unlocked, so Rip Station now says so right away instead of spending an hour copying the disc for nothing.

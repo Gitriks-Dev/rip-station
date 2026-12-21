@@ -454,6 +454,12 @@ body{zoom:var(--z,1)}
 .seg{display:flex;background:color-mix(in srgb,var(--text) 8%,transparent);border-radius:999px;padding:3px;gap:2px}
 .seg button{flex:1;appearance:none;border:0;background:transparent;border-radius:999px;height:30px;font-size:13px;font-weight:600;color:var(--dim);cursor:pointer;white-space:nowrap;padding:0 6px;transition:background .18s,color .18s}
 .seg button[aria-pressed="true"]{background:var(--raise2);color:var(--text)}
+.methods{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.methods>small{color:var(--dim);font-size:13px}
+.methods .seg{position:relative;overflow:visible}
+.methods .seg button{position:relative;padding:0 14px}
+.methods .seg button[data-tip]:hover::after,.methods .seg button[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 8px);z-index:30;width:300px;white-space:pre-line;text-align:left;font-weight:400;font-size:13px;line-height:1.45;color:var(--text);background:var(--raise2);border-radius:12px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.28);pointer-events:none}
+.methods .seg button.run::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:2px}
 dialog{border:1px solid var(--edge);border-radius:22px;background:var(--raise);color:var(--text);padding:24px;width:min(350px,calc(100vw - 40px));box-shadow:var(--shadow)}
 dialog::backdrop{background:rgba(0,0,0,.55);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 dialog h2{margin:0 0 6px;font-size:18px;font-stretch:112%;font-weight:720;display:flex;align-items:center;gap:9px}
@@ -896,6 +902,16 @@ function renderTop(){
   html($('railX'),ic('x'));
 }
 
+// ---- Method 1 / Method 2: pick how this disc is ripped; hover (or focus) a method to see its steps
+const METHOD_TIPS={
+  1:'Method 1: straight from the disc\n1. MakeMKV reads the movie from the drive and unlocks it as it goes.\n2. It saves the movie file on the NAS.\nFastest, and works for most discs.',
+  2:'Method 2: from a copy of the disc\n1. Get the disc key: MakeMKV starts a backup just long enough to write its small key file.\n2. Copy the disc: the movie\'s files are copied off the disc the ordinary way, like any files.\n3. Make the movie: MakeMKV makes it from the copy on the NAS, without the drive. The copy is then deleted.\nHelps when the drive keeps failing at one spot. Discs that lock their video between the drive and the NAS (every 4K disc) probably won\'t work.'};
+function methodSwitch(d){
+  const want=String(d.want||1), run=d.method?String(d.method):'';
+  return '<div class="methods"><small>Rip with</small><div class="seg" role="group" aria-label="Rip with">'+['1','2'].map(m=>
+    '<button type="button" data-cmd="method" data-arg="'+m+'" aria-pressed="'+(want===m)+'"'+(run===m?' class="run"':'')+' data-tip="'+esc(METHOD_TIPS[m])+'" aria-description="'+esc(METHOD_TIPS[m])+'">Method '+m+'</button>').join('')+
+    '</div>'+(run&&run!==want?'<small>switching…</small>':'')+'</div>';
+}
 function seg(cmdName,cur,opts){ return '<div class="seg">'+opts.map(o=>'<button data-cmd="'+cmdName+'" data-arg="'+o[0]+'" aria-pressed="'+(cur===o[0])+'">'+esc(o[1])+'</button>').join('')+'</div>' }
 function jfGroup(jf){
   if(!jf.linked){
@@ -1055,7 +1071,7 @@ function renderStage(){
     h+=fmtHTML(d.formats,art.dataset.fmt);
     if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:'Skip this disc'})+'</div></div>';
     else h+='<div class="readout"><div class="pct" id="pct"'+(r.phase==='ripping'?' data-live="1"':'')+'></div><div class="eta"><b id="eta1"></b><span id="eta2"></span></div></div>'+
-      '<div class="acts">'+btn({cmd:'cancel',label:'Stop this rip',icon:'stop',cls:'stop',arm:1,armLabel:'Tap again to stop'})+'</div>';
+      '<div class="acts">'+btn({cmd:'cancel',label:'Stop this rip',icon:'stop',cls:'stop',arm:1,armLabel:'Tap again to stop'})+'</div>'+(fam?'':methodSwitch(d));
     rows=(d.titles||[]).length<2?'':(d.titles||[]).map((t,i)=>{
       const mark=t.status==='done'||t.status==='kept'?ic('check'):(t.status==='failed'||t.status==='cancelled')?ic('x'):(i+1);
       const name=t.ep?esc(t.ep)+(t.epName?', '+esc(t.epName):''):t.label?esc(t.label):'Title '+(i+1);

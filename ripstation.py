@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.22.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.23.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1895,9 +1895,15 @@ class RipState:
     verbose = False
     decision = None
     op = ''
+    method = 1          # the method chosen for this disc on the page (1: straight from the disc, 2: from a copy)
+    switch = False      # set when the method was switched on the page while a title rips
 
 
 R = RipState()
+
+
+class SwitchMethod(Exception):
+    pass
 
 
 
@@ -2741,6 +2747,20 @@ def bus_encrypted(root):
     return None
 
 
+def drive_index():
+    """MakeMKV's number for our drive (its backup only takes 'disc:N', not 'dev:/dev/sr0'). 0 if it can't tell."""
+    try:
+        out = subprocess.run([MAKEMKV, '-r', '--cache=1', 'info', 'disc:9999'], capture_output=True, text=True,
+                             errors='replace', timeout=60).stdout
+        for line in out.splitlines():
+            m = re.match(r'^DRV:(\d+),\d+,\d+,\d+,"[^"]*","[^"]*","([^"]*)"', line)
+            if m and m.group(2) == DRIVE:
+                return int(m.group(1))
+    except Exception:
+        pass
+    return 0
+
+
 def get_discatt(work):
     """Lets MakeMKV write its small disc key file (discatt.dat) for the disc in the drive, by starting a backup that
     isn't unlocked and stopping it as soon as the file is there. Returns the file's path in work, or None."""
@@ -2768,7 +2788,9 @@ def get_discatt(work):
     th = threading.Thread(target=watch, daemon=True)
     th.start()
     try:
-        run_makemkv(['backup', 'dev:' + DRIVE, tmp])
+        lines, _code, _secs = run_makemkv(['backup', 'disc:%d' % drive_index(), tmp])
+        if not found['p'] and not os.path.exists(os.path.join(tmp, 'discatt.dat')):
+            add_event('warn', 'MakeMKV: %s' % ' | '.join(last_messages(lines)))
     finally:
         stop.set()
         th.join(5)
@@ -2826,16 +2848,16 @@ def rip_from_copy(t, stage, want_path, show):
     bd = str(t.get('src') or '').lower().endswith('.mpls')
     try:
         show('Method 2, step 1 of 3: getting the disc key' if bd else 'Method 2: getting ready', 0)
-        add_event('info', "Method 1 didn't work for title #%d - trying Method 2: copying the disc's files and making it from the copy" % t['id'])
+        add_event('info', ("Method 2 for title #%d (picked on the page)" if R.method == 2 else "Method 1 didn't work for title #%d - trying Method 2")
+                  % t['id'] + ": copying the disc's files and making it from the copy")
         drive_ready()
         if bd:
             mnt = mount_disc()
             locked = bus_encrypted(mnt) if mnt else None
             umount_disc()
             if locked:
-                add_event('warn', "Method 2 can't help with this disc: it locks its video between the drive and the NAS (every 4K disc does), "
-                                  "so a copy of its files can't be unlocked")
-                return None
+                add_event('warn', "This disc locks its video between the drive and the NAS (every 4K disc does), "
+                                  "so Method 2 will probably not work on it - trying anyway")
         if bd and not get_discatt(work):
             add_event('warn', "Method 2: MakeMKV didn't write the disc key file - can't make it from a copy")
             return None
@@ -2971,6 +2993,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
     R.cancel = False
     R.decision = None
     R.cur_row = None
+    R.method, R.switch = 1, False                # every disc starts with Method 1 unless it's switched on the page
     EP['ctx'] = None
     vol = disc_id.split('|')[0]
     add_event('info', 'Disc detected: ' + vol)
@@ -3211,105 +3234,128 @@ def rip_disc(disc_id, home=False, home_guess=False):
         for x in clear_partials(stage):
             add_event('info', 'Removed %s, left half-written by a rip that was cut off' % x)
         f = None
-        # Method 1 rips straight from the drive. Ripping again at a lower speed rarely helped (the drive doesn't
-        # always take the speed it's given), so a title that fails goes to Method 2 instead: rip_from_copy below.
-        speeds = [CAREFUL_SPEEDS[0]] if careful else [None]
-        for attempt, spd in enumerate(speeds, 1):
-            row.update(status='ripping', pct=0, eta=-1, mbps=0)
-            set_read_speed(spd)
-            row['note'] = 'Method 1' + (', reading slowly' if spd else '')
-            add_event('info', 'Ripping title %d/%d (#%d, %d min) - Method 1: straight from the disc%s' % (i, len(ids), tid, row['minutes'],
-                      ', reading slowly' if spd else ''))
-            before = set(os.listdir(stage))
-            win = []
-            def prog(cur, tot, secs, row=row, expect=expect, before=before, win=win):
-                try:
-                    started = any(x not in before and x.lower().endswith('.mkv') for x in os.listdir(stage))
-                except Exception:
-                    started = True
-                if not started:                          # no file yet: MakeMKV is still scanning the disc
-                    d['prep'] = R.op or 'Getting ready'
-                    row['pct'] = 0
-                    d['pct'] = round(100 * done_bytes / total_bytes, 2)
-                    poll_cmds_during_rip()
-                    return
-                if d.get('prep'):
-                    d['prep'] = None
-                    win.clear()                          # the speed and time left start from here
-                frac = max(0.0, min(1.0, tot))
-                row['pct'] = round(100 * frac, 2)
-                row['secs'] = round(secs)
-                all_frac = (done_bytes + frac * expect) / total_bytes
-                d['pct'] = round(100 * all_frac, 2)
-                try:
+        R.switch = False
+        while True:
+            if R.method != 2 or home:
+                d['method'] = None if home else 1     # home recordings have no Method 2
+                # Method 1 rips straight from the drive. Ripping again at a lower speed rarely helped (the drive doesn't
+                # always take the speed it's given), so a title that fails goes to Method 2 instead: rip_from_copy below.
+                speeds = [CAREFUL_SPEEDS[0]] if careful else [None]
+                for attempt, spd in enumerate(speeds, 1):
+                    row.update(status='ripping', pct=0, eta=-1, mbps=0)
+                    set_read_speed(spd)
+                    row['note'] = 'Method 1' + (', reading slowly' if spd else '')
+                    add_event('info', 'Ripping title %d/%d (#%d, %d min) - Method 1: straight from the disc%s' % (i, len(ids), tid, row['minutes'],
+                              ', reading slowly' if spd else ''))
+                    before = set(os.listdir(stage))
+                    win = []
+                    def prog(cur, tot, secs, row=row, expect=expect, before=before, win=win):
+                        try:
+                            started = any(x not in before and x.lower().endswith('.mkv') for x in os.listdir(stage))
+                        except Exception:
+                            started = True
+                        if not started:                          # no file yet: MakeMKV is still scanning the disc
+                            d['prep'] = R.op or 'Getting ready'
+                            row['pct'] = 0
+                            d['pct'] = round(100 * done_bytes / total_bytes, 2)
+                            poll_cmds_during_rip()
+                            return
+                        if d.get('prep'):
+                            d['prep'] = None
+                            win.clear()                          # the speed and time left start from here
+                        frac = max(0.0, min(1.0, tot))
+                        row['pct'] = round(100 * frac, 2)
+                        row['secs'] = round(secs)
+                        all_frac = (done_bytes + frac * expect) / total_bytes
+                        d['pct'] = round(100 * all_frac, 2)
+                        try:
+                            new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
+                            size = os.path.getsize(os.path.join(stage, new[0])) if new else 0
+                            if new and not probed['ok'] and not probed['busy'] and size >= probed['next']:
+                                probed['next'] = size * 8                # try again later in the file if this one is incomplete
+                                start_probe(os.path.join(stage, new[0]), d, tid, disc_f, probed)
+                            now = time.time()
+                            win.append((now, size, frac, all_frac))
+                            while len(win) > 2 and now - win[0][0] > 25:
+                                win.pop(0)
+                            dt = now - win[0][0]
+                            if dt >= 5:
+                                row['mbps'] = round((size - win[0][1]) / 2**20 / dt, 1)
+                                df, da = frac - win[0][2], all_frac - win[0][3]
+                                row['eta'] = round((1 - frac) * dt / df) if df > 0 else -1
+                                d['eta'] = round((1 - all_frac) * dt / da) if da > 0 else -1
+                        except Exception:
+                            pass
+                        if films and time.time() - early_at[0] > 10:
+                            early()                              # you may pick a movie while the next one rips
+                        poll_cmds_during_rip()
+                    if attempt > 1:
+                        S['message'] = 'Letting the drive recover'
+                        job_log_write('[INFO ] Waiting for the drive to be ready before try %d' % attempt)
+                        drive_ready()
+                        S['message'] = 'Ripping'
+                    for opened in range(3):                      # 'Failed to open disc' is the drive not ready, not a failed try
+                        lines, code, secs = run_makemkv(['mkv', 'dev:' + DRIVE, str(tid), stage], prog, minlen)
+                        if R.cancel or not could_not_open(lines):
+                            break
+                        add_event('info', "The drive wasn't ready yet - waiting and starting try %d again" % attempt)
+                        drive_ready(settle=30)
                     new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
-                    size = os.path.getsize(os.path.join(stage, new[0])) if new else 0
-                    if new and not probed['ok'] and not probed['busy'] and size >= probed['next']:
-                        probed['next'] = size * 8                # try again later in the file if this one is incomplete
-                        start_probe(os.path.join(stage, new[0]), d, tid, disc_f, probed)
-                    now = time.time()
-                    win.append((now, size, frac, all_frac))
-                    while len(win) > 2 and now - win[0][0] > 25:
-                        win.pop(0)
-                    dt = now - win[0][0]
-                    if dt >= 5:
-                        row['mbps'] = round((size - win[0][1]) / 2**20 / dt, 1)
-                        df, da = frac - win[0][2], all_frac - win[0][3]
-                        row['eta'] = round((1 - frac) * dt / df) if df > 0 else -1
-                        d['eta'] = round((1 - all_frac) * dt / da) if da > 0 else -1
-                except Exception:
-                    pass
-                if films and time.time() - early_at[0] > 10:
-                    early()                              # you may pick a movie while the next one rips
-                poll_cmds_during_rip()
-            if attempt > 1:
-                S['message'] = 'Letting the drive recover'
-                job_log_write('[INFO ] Waiting for the drive to be ready before try %d' % attempt)
-                drive_ready()
-                S['message'] = 'Ripping'
-            for opened in range(3):                      # 'Failed to open disc' is the drive not ready, not a failed try
-                lines, code, secs = run_makemkv(['mkv', 'dev:' + DRIVE, str(tid), stage], prog, minlen)
-                if R.cancel or not could_not_open(lines):
-                    break
-                add_event('info', "The drive wasn't ready yet - waiting and starting try %d again" % attempt)
-                drive_ready(settle=30)
-            new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
-            f = os.path.join(stage, new[0]) if new else None
-            if R.cancel:
-                if f:
-                    try: os.remove(f)
-                    except Exception: pass
-                row['status'] = 'cancelled'
+                    f = os.path.join(stage, new[0]) if new else None
+                    if R.cancel:
+                        if f:
+                            try: os.remove(f)
+                            except Exception: pass
+                        row['status'] = 'cancelled'
+                        set_read_speed(None)
+                        raise Cancelled()
+                    if R.switch:                                 # Method 2 was picked on the page: stop here and go to it
+                        if f:
+                            try: os.remove(f)
+                            except Exception: pass
+                        f = None
+                        add_event('info', 'Switched to Method 2 for title #%d' % tid)
+                        break
+                    saved = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines)
+                    if f and (not saved or (expect > 0 and os.path.getsize(f) < 0.4 * expect)):
+                        add_event('warn', 'Title #%d did not finish cleanly (%.1f GB written, %.1f GB on the disc) - discarding it' % (tid, os.path.getsize(f) / 2**30, expect / 2**30))
+                        try: os.remove(f)
+                        except Exception: pass
+                        f = None
+                    if not f:
+                        add_event('warn', 'Title #%d try %d failed (exit %s): %s' % (tid, attempt, code, ' | '.join(last_messages(lines))))
+                    else:
+                        break
                 set_read_speed(None)
-                raise Cancelled()
-            saved = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines)
-            if f and (not saved or (expect > 0 and os.path.getsize(f) < 0.4 * expect)):
-                add_event('warn', 'Title #%d did not finish cleanly (%.1f GB written, %.1f GB on the disc) - discarding it' % (tid, os.path.getsize(f) / 2**30, expect / 2**30))
-                try: os.remove(f)
-                except Exception: pass
-                f = None
-            if not f:
-                add_event('warn', 'Title #%d try %d failed (exit %s): %s' % (tid, attempt, code, ' | '.join(last_messages(lines))))
-            else:
-                break
-        set_read_speed(None)
-        if not f and not home and not R.cancel:
-            fb0 = time.time()
-            def show(step, frac=None, mbps=0, eta=-1, row=row, expect=expect):
-                """What Method 2 is doing, on the page: the step, how far it is, its speed and time left."""
-                d['prep'] = None
-                d['step'] = step
-                row.update(status='ripping', note=step, mbps=mbps, eta=eta)
-                if frac is not None:
-                    row['pct'] = round(100 * frac, 2)
-                    d['pct'] = round(100 * (done_bytes + frac * expect) / total_bytes, 2)
-                d['eta'] = eta
-                poll_cmds_during_rip()
-            try:
-                f = rip_from_copy(t, stage, want_path, show)     # read the disc's files the ordinary way instead
-            finally:
-                d['step'] = None
-            secs = time.time() - fb0
+            if not f and not home and not R.cancel:
+                R.switch = False
+                d['method'] = 2
+                fb0 = time.time()
+                def show(step, frac=None, mbps=0, eta=-1, row=row, expect=expect):
+                    """What Method 2 is doing, on the page: the step, how far it is, its speed and time left."""
+                    d['prep'] = None
+                    d['step'] = step
+                    row.update(status='ripping', note=step, mbps=mbps, eta=eta)
+                    if frac is not None:
+                        row['pct'] = round(100 * frac, 2)
+                        d['pct'] = round(100 * (done_bytes + frac * expect) / total_bytes, 2)
+                    d['eta'] = eta
+                    poll_cmds_during_rip()
+                    if R.switch and R.method == 1:
+                        raise SwitchMethod()
+                try:
+                    f = rip_from_copy(t, stage, want_path, show)     # read the disc's files the ordinary way instead
+                except SwitchMethod:
+                    f = None
+                finally:
+                    d['step'] = None
+                secs = time.time() - fb0
+                if not f and R.switch and R.method == 1 and not R.cancel:
+                    R.switch = False
+                    add_event('info', 'Switched back to Method 1 for title #%d' % tid)
+                    continue
+            break
+        d['method'] = None
         if not f:
             row['status'] = 'failed'
             mark_careful(disc_id)
@@ -7619,6 +7665,27 @@ def stop_now(and_eject):
     return busy
 
 
+def switch_method(arg):
+    """The Method 1 / Method 2 switch on the page. The pick holds for the rest of this disc; a title that's ripping
+    stops and goes on with the picked method."""
+    if arg not in ('1', '2'):
+        return 'unknown method'
+    want = int(arg)
+    d = S.get('disc') or {}
+    if S.get('phase') not in ('reading', 'deciding', 'ripping') or not d:
+        return 'nothing is ripping'
+    if R.method == want and not R.switch:
+        return None
+    R.method = want
+    d['want'] = want
+    running = d.get('method')
+    add_event('info', 'Method %d picked on the page' % want + (' - switching now' if running and running != want else ' for the rest of this disc'))
+    if running and running != want:
+        R.switch = True
+        kill_makemkv()
+    return None
+
+
 def handle_cmd(name, arg):
     if name in ('start', 'pause', 'cancel', 'eject', 'force', 'decide-yes', 'decide-no'):
         if name == 'cancel':
@@ -7630,6 +7697,8 @@ def handle_cmd(name, arg):
             R.decision = 'yes' if name == 'decide-yes' else 'no'
             return
         CMDS.put(name)
+    elif name == 'method':
+        return switch_method(arg)
     elif name == 'retry-review':
         COPY_CMDS.put(name)
     elif name == 'set-kind':

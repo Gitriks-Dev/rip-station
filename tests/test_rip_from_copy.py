@@ -48,6 +48,7 @@ seen = {}
 def fake(args, on_progress=None, minlen=None):
     src = args[1]
     if args[0] == 'backup':
+        seen['backup_src'] = src
         open(os.path.join(args[2], 'discatt.dat'), 'wb').write(b'key')
         return [], 1, 1
     if args[0] == 'info' and src.startswith('file:'):
@@ -83,6 +84,7 @@ check('both titles ripped', [r['status'] for r in d['titles']], ['done', 'done']
 check('copied only what movie 2 needs, plus the key file', seen.get('files'),
       sorted(['AACS/Content000.cer', 'AACS/Unit_Key_RO.inf', 'BDMV/CLIPINF/00102.clpi', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00800.mpls',
               'BDMV/STREAM/00102.m2ts', 'BDMV/index.bdmv', 'discatt.dat']))
+check("asked MakeMKV for the key with a disc number (it refuses 'dev:')", seen.get('backup_src', '')[:5], 'disc:')
 check('made from the copy, the same playlist', seen.get('made_from'), (True, '0'))
 q = []
 while not rs.SORT_Q.empty():
