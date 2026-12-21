@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.24.0] - 2026-12-21
+
+### Added
+- **The Pokémon movie collections in Jellyfin have matching names.** The movie database Jellyfin uses splits the Pokémon films into one collection per era, but the first one was just called "Pokémon Collection" next to names like "Pokémon: Diamond and Pearl Collection". Now they all read the same way (Pokémon: Original Series, Advanced Generation, Diamond & Pearl, Black & White, XY, Sun & Moon, Alternate Continuity and Journeys Collection), they're listed in era order, and the names are locked so Jellyfin keeps them. Each Pokémon movie sits in exactly one of them. Jirachi Wish Maker and Destiny Deoxys, which were moved into the first collection by hand yesterday, go back to Advanced Generation. Rip Station checks this a minute or so after anything is filed and once when it starts. Only the collections change; the movies themselves aren't touched.
+
 ## [24.23.1] - 2026-12-21
 ### Fixed
 - When Method 2 can't copy part of a disc (the drive can't read that spot at all), the page now says Method 2 stopped at how many GB, and the rip ends with the usual "didn't rip with Method 1 or Method 2" message, instead of a bare "I/O error".

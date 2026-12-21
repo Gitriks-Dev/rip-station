@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.23.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.24.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -6760,9 +6760,104 @@ def jf_name_seasons():
     return done
 
 
+# TMDB splits the Pokémon movies into one collection per era, and Jellyfin makes a collection for each, but their
+# names don't match ('Pokémon Collection' next to 'Pokémon: Diamond and Pearl Collection'). These get the same kind
+# of name, locked so a refresh keeps it, and sort in era order. Matched by TMDB number first, then by words in the name.
+POKEMON_ERAS = [  # (TMDB collection, words in TMDB's name, our name)
+    ('34055', ('pokemoncollection',), 'Original Series'),
+    ('661025', ('advanced',), 'Advanced Generation'),
+    ('', ('diamond',), 'Diamond & Pearl'),
+    ('661028', ('blackandwhite', 'blackwhite', 'bestwishes'), 'Black & White'),
+    ('661029', ('xy',), 'XY'),
+    ('', ('sunandmoon', 'sunmoon'), 'Sun & Moon'),
+    ('', ('alternate',), 'Alternate Continuity'),
+    ('', ('journeys',), 'Journeys')]
+# Jirachi Wish Maker and Destiny Deoxys were moved into the first collection by hand on Dec 20, 2026 (with their
+# details locked). They belong in Advanced Generation: put them back.
+POKEMON_MOVED_BACK = {'36218': '661025', '34065': '661025'}
+
+
+def pokemon_era(box):
+    """(position, 'Pokémon: Black & White Collection') for a Pokémon collection, None for any other."""
+    name = fold(box.get('Name'))
+    if not (name.startswith('pokemon') and name.endswith('collection')):
+        return None
+    tmdb = (box.get('ProviderIds') or {}).get('Tmdb') or ''
+    for i, (num, words, era) in enumerate(POKEMON_ERAS):
+        if num and tmdb == num:
+            return i, 'Pokémon: %s Collection' % era
+    for i, (num, words, era) in enumerate(POKEMON_ERAS):
+        if any(w in name for w in words):
+            return i, 'Pokémon: %s Collection' % era
+    return None
+
+
+def jf_pokemon_collections():
+    """Gives each Pokémon era collection a matching, locked name and keeps every Pokémon movie in exactly one of them
+    (the one its TMDB data names). Only collections change, never the movies' files. Returns how many things changed."""
+    tok = jf_conf().get('token')
+    if not tok:
+        return 0
+    changed = 0
+    try:
+        uid = urllib.parse.quote(jf_user_id() or '')
+        get = lambda path: jf_req(path, token=tok, timeout=30)
+        boxes = get('/Items?userId=%s&IncludeItemTypes=BoxSet&Recursive=true&Fields=ProviderIds&Limit=2000' % uid).get('Items') or []
+        eras = [(b, pokemon_era(b)) for b in boxes]
+        eras = [(b, e) for b, e in eras if e]
+        by_tmdb = {(b.get('ProviderIds') or {}).get('Tmdb'): b for b, e in eras}
+        for b, (pos, want) in eras:
+            item = get('/Items/%s?userId=%s' % (b['Id'], uid))
+            locked = item.get('LockedFields') or []
+            sort = 'Pokemon %02d %s' % (pos + 1, want)
+            if item.get('Name') == want and 'Name' in locked and item.get('ForcedSortName') == sort:
+                continue
+            item['Name'] = want
+            item['ForcedSortName'] = sort
+            item['LockedFields'] = locked + [f for f in ('Name', 'SortName') if f not in locked]
+            jf_req('/Items/%s' % b['Id'], 'POST', body=item, token=tok, timeout=30)
+            add_event('info', 'Jellyfin: collection %s is now %s' % (b.get('Name'), want), 'copy')
+            changed += 1
+        for b, e in eras:
+            for k in get('/Items?userId=%s&ParentId=%s&Fields=ProviderIds' % (uid, b['Id'])).get('Items') or []:
+                ids = k.get('ProviderIds') or {}
+                home = POKEMON_MOVED_BACK.get(ids.get('Tmdb'))
+                if home and ids.get('TmdbCollection') != home:
+                    item = get('/Items/%s?userId=%s' % (k['Id'], uid))
+                    item.setdefault('ProviderIds', {})['TmdbCollection'] = home
+                    item['LockData'] = False
+                    jf_req('/Items/%s' % k['Id'], 'POST', body=item, token=tok, timeout=30)
+                    ids = item['ProviderIds']
+                want = ids.get('TmdbCollection')
+                if not want or want == (b.get('ProviderIds') or {}).get('Tmdb'):
+                    continue
+                target = by_tmdb.get(want)
+                if not target:
+                    era = pokemon_era({'Name': 'Pokemon Collection', 'ProviderIds': {'Tmdb': want}})
+                    if not era or not home:
+                        continue                         # Jellyfin makes the missing collection itself on its next scan
+                    made = jf_req('/Collections?Name=%s&Ids=%s' % (urllib.parse.quote(era[1]), k['Id']), 'POST', token=tok, timeout=30)
+                    target = by_tmdb[want] = {'Id': made.get('Id'), 'Name': era[1], 'ProviderIds': {'Tmdb': want}}
+                    t = get('/Items/%s?userId=%s' % (target['Id'], uid))
+                    t.setdefault('ProviderIds', {})['Tmdb'] = want
+                    t.update(Name=era[1], ForcedSortName='Pokemon %02d %s' % (era[0] + 1, era[1]),
+                             LockedFields=['Name', 'SortName'])
+                    jf_req('/Items/%s' % target['Id'], 'POST', body=t, token=tok, timeout=30)
+                    eras.append((target, era))
+                else:
+                    jf_req('/Collections/%s/Items?Ids=%s' % (target['Id'], k['Id']), 'POST', token=tok, timeout=30)
+                jf_req('/Collections/%s/Items?Ids=%s' % (b['Id'], k['Id']), 'DELETE', token=tok, timeout=30)
+                add_event('info', 'Jellyfin: moved %s to %s' % (k.get('Name'), target.get('Name')), 'copy')
+                changed += 1
+    except Exception as e:
+        add_event('debug', 'Tidying the Pokémon collections in Jellyfin failed: %s' % e, 'copy')
+    return changed
+
+
 def jf_season_jobs():
     # Only names. Season posters in Jellyfin are picked by hand (24.14.5): Rip Station no longer sets any.
     jf_name_seasons()
+    jf_pokemon_collections()
 
 
 def name_seasons_later(delays=(60, 300)):
