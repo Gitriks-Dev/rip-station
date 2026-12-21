@@ -11,6 +11,10 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.22.1] - 2026-12-21
+### Changed
+- Method 2 shows all its progress on the page: which of its three steps it's on (getting the disc key, copying the disc, making the movie from the copy), how many GB are done out of how many, the speed, the time left and the overall percent.
+
 ## [24.22.0] - 2026-12-21
 ### Changed
 - Ripping now has two methods instead of "try 2" and "try 3". **Method 1** rips straight from the disc, once. If it fails, **Method 2** copies the disc's files the ordinary way and makes the title from that copy (the trick from 24.21.0), for DVDs as well as Blu-rays, wherever the disc fails. The page and the log say which method is running. Ripping the same title again more slowly rarely helped, so those extra tries are gone.

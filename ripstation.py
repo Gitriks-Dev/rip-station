@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.22.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.22.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2767,7 +2767,7 @@ def get_discatt(work):
     return out
 
 
-def copy_disc_files(src, work, clips, row):
+def copy_disc_files(src, work, clips, show):
     """Copies a Blu-ray's files the ordinary way into work: everything except the video files (BDMV/STREAM), and of
     those only clips (all of them when clips is empty). Returns the bytes copied."""
     todo = []
@@ -2794,16 +2794,13 @@ def copy_disc_files(src, work, clips, row):
                     break
                 fo.write(buf)
                 done += len(buf)
-                row['pct'] = round(100 * done / total, 2)
                 secs = time.time() - t0
-                if secs > 5:
-                    row['mbps'] = round(done / 2**20 / secs, 1)
-                    row['eta'] = round((total - done) * secs / done)
-                poll_cmds_during_rip()
+                show('Method 2, step 2 of 3: copying the disc (%.1f of %.1f GB)' % (done / 2**30, total / 2**30), done / total,
+                     round(done / 2**20 / secs, 1) if secs > 5 else 0, round((total - done) * secs / done) if secs > 5 else -1)
     return done
 
 
-def rip_from_copy(t, stage, want_path, row):
+def rip_from_copy(t, stage, want_path, show):
     """Method 2, when Method 1 (ripping straight from the drive) fails: copy the disc's files the ordinary way and
     make the title from that copy, which needs no drive. A Blu-ray also needs MakeMKV's disc key file (discatt.dat)
     next to the copy. MakeMKV's direct read gave up on Pokémon Black and White disc 1's second movie while a plain
@@ -2812,7 +2809,7 @@ def rip_from_copy(t, stage, want_path, row):
     shutil.rmtree(work, ignore_errors=True)
     bd = str(t.get('src') or '').lower().endswith('.mpls')
     try:
-        row.update(status='ripping', pct=0, eta=-1, mbps=0, note='Method 2: getting ready')
+        show('Method 2, step 1 of 3: getting the disc key' if bd else 'Method 2: getting ready', 0)
         add_event('info', "Method 1 didn't work for title #%d - trying Method 2: copying the disc's files and making it from the copy" % t['id'])
         drive_ready()
         if bd and not get_discatt(work):
@@ -2834,12 +2831,12 @@ def rip_from_copy(t, stage, want_path, row):
             if shutil.disk_usage(stage).free < need * 2.1:
                 add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
                 return None
-            row['note'] = 'Method 2: copying the disc'
             add_event('info', 'Copying %s from the disc (%.1f GB)' % ('video file ' + ', '.join(c + '.m2ts' for c in clips) if clips else 'all its files', need / 2**30))
-            copy_disc_files(mnt, work, clips, row)
+            copy_disc_files(mnt, work, clips, show)
         finally:
             umount_disc()
-        row.update(pct=0, eta=-1, mbps=0, note='Method 2: making it from the copy')
+        step3 = 'Method 2, step 3 of 3: making the movie from the copy'
+        show(step3 + ' (reading the copy)', 0)
         lines, _code, _secs = run_makemkv(['info', 'file:' + work])
         found = parse_info(lines)['titles']
         same = [x for x in found if bd and x.get('src') == t['src']] or \
@@ -2848,9 +2845,16 @@ def rip_from_copy(t, stage, want_path, row):
             add_event('warn', "The copy didn't show title #%d (%d min)" % (t['id'], round(t['dur'] / 60)))
             return None
         before = set(os.listdir(stage))
+        expect = max(1.0, float(same[0].get('bytes') or t.get('bytes') or 1))
         def prog(cur, tot, secs):
-            row['pct'] = round(100 * max(0.0, min(1.0, tot)), 2)
-            poll_cmds_during_rip()
+            frac = max(0.0, min(1.0, tot))
+            try:
+                new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
+                size = os.path.getsize(os.path.join(stage, new[0])) if new else 0
+            except Exception:
+                size = 0
+            show(step3 + (' (%.1f of %.1f GB)' % (size / 2**30, expect / 2**30) if size else ''), frac,
+                 round(size / 2**20 / secs, 1) if secs > 5 and size else 0, round((1 - frac) * secs / frac) if frac > 0.01 else -1)
         lines, code, secs = run_makemkv(['mkv', 'file:' + work, str(same[0]['id']), stage], prog)
         new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
         saved = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines)
@@ -3267,7 +3271,20 @@ def rip_disc(disc_id, home=False, home_guess=False):
         set_read_speed(None)
         if not f and not home and not R.cancel:
             fb0 = time.time()
-            f = rip_from_copy(t, stage, want_path, row)          # read the disc's files the ordinary way instead
+            def show(step, frac=None, mbps=0, eta=-1, row=row, expect=expect):
+                """What Method 2 is doing, on the page: the step, how far it is, its speed and time left."""
+                d['prep'] = None
+                d['step'] = step
+                row.update(status='ripping', note=step, mbps=mbps, eta=eta)
+                if frac is not None:
+                    row['pct'] = round(100 * frac, 2)
+                    d['pct'] = round(100 * (done_bytes + frac * expect) / total_bytes, 2)
+                d['eta'] = eta
+                poll_cmds_during_rip()
+            try:
+                f = rip_from_copy(t, stage, want_path, show)     # read the disc's files the ordinary way instead
+            finally:
+                d['step'] = None
             secs = time.time() - fb0
         if not f:
             row['status'] = 'failed'

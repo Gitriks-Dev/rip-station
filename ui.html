@@ -1094,7 +1094,7 @@ function renderStage(){
   if(active&&r.phase!=='deciding'){
     const pe=$('pct');
     if(r.phase==='reading'){ if(pe){ const v=d.readPct?Math.round(d.readPct)+'<small>%</small>':''; if(pe.dataset.v!==v){ pe.dataset.v=v; pe.innerHTML=v } } tx('eta1',r.message||'Working out what is on it'); tx('eta2','') }
-    else { tx('eta1',d.prep?'Scanning the disc before saving':left(d.eta)); const cur=(d.titles||[]).find(t=>t.status==='ripping'); tx('eta2',[(cur&&cur.mbps?cur.mbps+' MB/s':''),((d.titles||[]).length<2&&cur&&cur.note?cur.note:''),(d.count>1?((d.kind&&d.kind!=='Movie'&&d.kind!=='TV show')?'part ':'title ')+d.index+' of '+d.count:'')].filter(Boolean).join(', ')) }
+    else { tx('eta1',d.step?d.step:d.prep?'Scanning the disc before saving':left(d.eta)); const cur=(d.titles||[]).find(t=>t.status==='ripping'); tx('eta2',[(d.step&&d.eta>=0?left(d.eta):''),(cur&&cur.mbps?cur.mbps+' MB/s':''),((d.titles||[]).length<2&&cur&&cur.note&&!d.step?cur.note:''),(d.count>1?((d.kind&&d.kind!=='Movie'&&d.kind!=='TV show')?'part ':'title ')+d.index+' of '+d.count:'')].filter(Boolean).join(', ')) }
     (d.titles||[]).forEach((t,i)=>{
       let s='';
       if(t.status==='ripping'){ s=pct2(t.pct)+'%'; wd('tb'+i,t.pct) }
