@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.25.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.25.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1170,6 +1170,15 @@ def silent(title):
     return bool(kinds) and not any(k.startswith('audio') for k in kinds)
 
 
+def extras_disc(name):
+    """The anthology's disc 6 holds the extras, though 8 of them are as short as a cartoon (Dec 21, 2026).
+    Also any disc once all 114 shorts are on the NAS."""
+    m = re.search(r'(?:disc|(?:^|[^a-z])d)[\s_-]*(\d+)\s*$', str(name or ''), re.I)
+    if m:
+        return int(m.group(1)) == 6
+    return shorts_filed() >= len(shorts_list())
+
+
 def shorts_plan(disc):
     """For a Tom and Jerry Golden Era disc: {'type': 'TV show', 'titles': [...], 'shorts': 'shorts' or 'specials'},
     else None. A disc with 8 or more titles of a short's length is a disc of shorts (in the order a 'play all' title
@@ -1179,7 +1188,7 @@ def shorts_plan(disc):
     t = [x for x in disc['titles'] if x['dur'] >= 120]
     shorts = unique_titles([x for x in t if SHORT_MIN <= x['dur'] <= SHORT_MAX and not silent(x)])
     long_ones = [x for x in t if x['dur'] > SHORT_MAX and len(x['segs']) >= 3]
-    if len(shorts) >= SHORTS_DISC_MIN:
+    if len(shorts) >= SHORTS_DISC_MIN and not extras_disc(disc.get('name')):
         pa = max(long_ones, key=lambda x: x['dur'])['segs'] if long_ones else []
         in_pa = [x for x in shorts if clip_segs(x) and any(s in pa for s in x['segs'])]
         if len(in_pa) >= SHORTS_DISC_MIN:

@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.25.1] - 2026-12-21
+
+### Fixed
+- **The Tom and Jerry extras disc (disc 6) is ripped as extras.** Eight of its extras are as short as a cartoon, so it was taken for a disc of shorts: only those eight were ripped, the long extras were left out, and filing would have failed because all 114 shorts are already in. Now all 14 extras are ripped and filed in Specials.
+
 ## [24.25.0] - 2026-12-21
 
 ### Added
