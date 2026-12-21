@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.23.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.23.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2805,6 +2805,13 @@ def get_discatt(work):
     return out
 
 
+class DiscReadError(Exception):
+    """The drive couldn't read the disc while Method 2 copied its files."""
+    def __init__(self, done, total, err):
+        super().__init__('%.1f of %.1f GB: %s' % (done / 2**30, total / 2**30, err))
+        self.done, self.total = done, total
+
+
 def copy_disc_files(src, work, clips, show):
     """Copies a Blu-ray's files the ordinary way into work: everything except the video files (BDMV/STREAM), and of
     those only clips (all of them when clips is empty). Returns the bytes copied."""
@@ -2827,7 +2834,10 @@ def copy_disc_files(src, work, clips, show):
             while True:
                 if R.cancel:
                     raise Cancelled()
-                buf = fi.read(CHUNK)
+                try:
+                    buf = fi.read(CHUNK)
+                except OSError as e:                             # the drive can't read this spot of the disc
+                    raise DiscReadError(done, total, e.strerror or e)
                 if not buf:
                     break
                 fo.write(buf)
@@ -2878,7 +2888,12 @@ def rip_from_copy(t, stage, want_path, show):
                 add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
                 return None
             add_event('info', 'Copying %s from the disc (%.1f GB)' % ('video file ' + ', '.join(c + '.m2ts' for c in clips) if clips else 'all its files', need / 2**30))
-            copy_disc_files(mnt, work, clips, show)
+            try:
+                copy_disc_files(mnt, work, clips, show)
+            except DiscReadError as e:
+                add_event('warn', "Method 2: the drive couldn't read the disc at %.1f of %.1f GB, the same as a plain file copy "
+                                  "would get on a computer (%s)" % (e.done / 2**30, e.total / 2**30, e))
+                return None
         finally:
             umount_disc()
         step3 = 'Method 2, step 3 of 3: making the movie from the copy'

@@ -11,6 +11,10 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.23.1] - 2026-12-21
+### Fixed
+- When Method 2 can't copy part of a disc (the drive can't read that spot at all), the page now says Method 2 stopped at how many GB, and the rip ends with the usual "didn't rip with Method 1 or Method 2" message, instead of a bare "I/O error".
+
 ## [24.23.0] - 2026-12-21
 ### Added
 - A **Method 1 / Method 2** switch under "Stop this rip". Pick Method 2 and the title that's ripping stops and goes straight on with Method 2; the pick holds for the rest of the disc. Pick Method 1 during Method 2 to go back. Hover over (or tab to) a method to see its steps. The method that's running has a dot.

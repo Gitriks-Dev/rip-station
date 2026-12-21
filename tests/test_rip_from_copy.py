@@ -94,5 +94,27 @@ check('the copy is cleaned up', sorted(x for x in os.listdir(st) if x.startswith
 check('movie 2 filed under its usual name', [f['name'] for f in rs.read_job(st)['files']],
       ['POKEMON BLACK AND WHITE DISC 1_t00.mkv', 'POKEMON BLACK AND WHITE DISC 1_t01.mkv'])
 
+
+# the drive can't read one spot even with a plain file copy (Revenge of the Sith 4K): Method 2 gives up cleanly
+events = []
+rs.add_event = lambda lvl, msg, *a, **k: events.append(msg)
+real_open = open
+def bad_open(path, mode='r', *a, **k):
+    fh = real_open(path, mode, *a, **k)
+    if 'b' in mode and 'r' in mode and str(path).endswith('00102.m2ts'):
+        class F:
+            def __enter__(s): return s
+            def __exit__(s, *x): fh.close()
+            def read(s, n=-1): raise OSError(5, 'Input/output error')
+        return F()
+    return fh
+rs.open = bad_open
+st2 = os.path.join(tmp, 'stage2'); os.makedirs(st2)
+got = rs.rip_from_copy(dict(title1), st2, os.path.join(st2, 'x.mkv'), lambda *a, **k: None)
+rs.__dict__.pop('open')
+check('unreadable spot: Method 2 returns nothing', got, None)
+check('unreadable spot: says where it stopped', any('couldn\'t read the disc at 0.0 of' in e for e in events), True)
+check('unreadable spot: copy cleaned up', os.path.exists(os.path.join(st2, '.discfiles')), False)
+
 print('\nall passed' if not bad else '\n%d failed' % bad)
 sys.exit(1 if bad else 0)
