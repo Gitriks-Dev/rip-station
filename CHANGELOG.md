@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.24.2] - 2026-12-21
+
+### Fixed
+- **Tom and Jerry disc 1 no longer counts a silent clip as the first cartoon.** The disc starts with a 6-minute clip with no sound (a menu or picture reel). It was ripped as "Puss Gets the Boot", which pushed every name after it one place off. Titles with no sound are now left out of the Tom and Jerry discs, so the 22 shorts on disc 1 get their right names.
+
 ## [24.24.1] - 2026-12-21
 
 ### Fixed

@@ -64,6 +64,17 @@ plan6 = rs.choose_titles(d6)
 check('disc 6: the extras', (plan6['type'], plan6.get('shorts')), ('TV show', 'specials'))
 check('disc 6: every extra, not the play all', [x['id'] for x in plan6['titles']], [0, 1, 2, 3, 4, 5])
 
+# The real disc 1 (Dec 21, 2026): #0 is a 5:40 silent clip with 34 chapters (video only), #1-#22 are the shorts
+V = {1: 'Video', 5: 'V_MPEG4/ISO/AVC'}
+A = {1: 'Audio', 2: 'Stereo', 3: 'eng', 6: 'DTS-HD MA'}
+real = [dict(title(0, 340, 34, '01072'), streams=[V])] + \
+       [dict(title(k, 420 + k, 0, '%05d' % (1200 + k)), streams=[V, A]) for k in range(1, 23)]
+pr = rs.choose_titles({'name': 'Tom and Jerry: The Golden Era Anthology 1940-1958 Disc 1', 'titles': real})
+check('disc 1: the silent clip is not a short', [x['id'] for x in pr['titles']], list(range(1, 23)))
+check('a title with no streams listed still counts', rs.silent(title(1, 420, 0, '1')), False)
+d6s = dict(d6, titles=d6['titles'] + [dict(title(9, 300, 20, '00099'), streams=[V])])
+check('disc 6: a silent clip is not an extra', 9 in [x['id'] for x in rs.choose_titles(d6s)['titles']], False)
+
 check('a label without the name', rs.is_shorts_disc_name('GOLDEN_ERA_ANTHOLOGY_D2'), True)
 # other discs are not touched
 check('a Tom and Jerry movie is not a shorts disc', rs.shorts_plan({'name': 'Tom and Jerry The Movie', 'titles': d1['titles']}), None)

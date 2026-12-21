@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.24.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.24.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1164,6 +1164,12 @@ def unique_titles(titles):
     return out
 
 
+def silent(title):
+    """A title with video but no sound track: a menu background or a picture reel, not a cartoon (disc 1's #0)."""
+    kinds = [(st.get(1) or '').lower() for st in title.get('streams') or []]
+    return bool(kinds) and not any(k.startswith('audio') for k in kinds)
+
+
 def shorts_plan(disc):
     """For a Tom and Jerry Golden Era disc: {'type': 'TV show', 'titles': [...], 'shorts': 'shorts' or 'specials'},
     else None. A disc with 8 or more titles of a short's length is a disc of shorts (in the order a 'play all' title
@@ -1171,7 +1177,7 @@ def shorts_plan(disc):
     if not is_shorts_disc_name(disc.get('name')):
         return None
     t = [x for x in disc['titles'] if x['dur'] >= 120]
-    shorts = unique_titles([x for x in t if SHORT_MIN <= x['dur'] <= SHORT_MAX])
+    shorts = unique_titles([x for x in t if SHORT_MIN <= x['dur'] <= SHORT_MAX and not silent(x)])
     long_ones = [x for x in t if x['dur'] > SHORT_MAX and len(x['segs']) >= 3]
     if len(shorts) >= SHORTS_DISC_MIN:
         pa = max(long_ones, key=lambda x: x['dur'])['segs'] if long_ones else []
@@ -1182,7 +1188,7 @@ def shorts_plan(disc):
             pos = [pa.index(s) for s in x['segs'] if s in pa] if clip_segs(x) else []
             return (min(pos) if pos else 10**6, x['id'])
         return {'type': 'TV show', 'titles': sorted(shorts, key=place), 'coverage': None, 'shorts': 'shorts'}
-    parts = unique_titles(t)
+    parts = unique_titles([x for x in t if not silent(x)])
     # a title made of the others back to back is a 'play all': its parts are ripped on their own
     extras = [x for x in parts if not (len(parts) >= 3 and x['dur'] > SHORT_MAX and clip_segs(x)
                                        and made_of(x, [y for y in parts if y is not x]))]
