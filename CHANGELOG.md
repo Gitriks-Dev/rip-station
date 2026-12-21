@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.20.0] - 2026-12-21
+### Changed
+- On a disc that holds several movies, each movie you've picked is filed for Jellyfin as soon as it's ripped, while the rest of the disc keeps ripping. You no longer wait for the whole disc. A movie you haven't picked yet waits until you pick it, like before.
+- If a disc like that is ripped again (say the rip got stuck partway), movies that were already filed are skipped instead of ripped a second time.
+- TV discs and Tom and Jerry discs still file when the whole disc is done, because their episode numbers depend on the disc being complete.
+
 ## [24.19.0] - 2026-12-20
 
 ### Added

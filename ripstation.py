@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.19.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.20.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +42,7 @@ HISTORY_FILE  = os.path.join(DATA, 'history.jsonl')
 SETTINGS_FILE = os.path.join(DATA, 'settings.json')
 RIPPED_FILE   = os.path.join(DATA, 'ripped-discs.txt')
 DONE_TITLES   = os.path.join(DATA, 'done-titles.txt')
+EARLY_FILED   = os.path.join(DATA, 'early-filed.txt')   # 'label|title id' of movies sent off to be filed before their disc finished
 PC_LABELS     = os.path.join(APP_DIR, 'ripped-on-pc.txt')
 # Format logos are trademarks, so none ship with Rip Station: put your own in logos/ next to the app (README, 'Logos').
 LOGO_DIR      = os.environ.get('RS_LOGOS', os.path.join(APP_DIR, 'logos'))
@@ -2705,6 +2706,42 @@ def title_done(name, size):
     return ('%s|%d' % (name, size)) in read_lines(DONE_TITLES)
 
 
+def file_early(stage, label, kind, d, made, share):
+    """On a disc that holds several movies, sends each ripped movie that you've picked off to be filed right away,
+    while the rest of the disc rips. It moves to a work folder of its own ('<disc> - movie N') with a job of its own,
+    and leaves the list of made files. Movies not picked yet stay with the disc and wait for their pick as before.
+    Returns how many were sent off."""
+    picks = {f['n']: f.get('pick') for f in d.get('films') or []}
+    sent = 0
+    for m in list(made):
+        n = m.get('film')
+        pick = picks.get(n) or {}
+        src = os.path.join(stage, m['name'])
+        if not n or not pick.get('name') or not os.path.exists(src):
+            continue
+        sub_label = '%s - movie %d' % (label, n)
+        sub = stage_path(kind, sub_label)
+        make_dirs(sub, share)
+        os.replace(src, os.path.join(sub, m['name']))
+        job = {'label': sub_label, 'name': pick['name'], 'kind': kind, 'poster': pick.get('poster') or d.get('poster'),
+               'files': [dict(m)], 'films': {str(n): pick}, 'ripped': now_str(), 'early': True, 'log': job_log_id('rip')}
+        with open(os.path.join(sub, 'job.json'), 'w', encoding='utf-8') as fh:
+            json.dump(job, fh)
+        append_line(EARLY_FILED, '%s|%d' % (label, m['id']))
+        made.remove(m)
+        rows = d.get('titles') or []
+        if 0 < n <= len(rows):
+            rows[n - 1]['note'] = 'sent to be filed'
+        add_event('ok', 'Movie %d (%s) is ripped - filing it now, while the rest of the disc rips' % (n, pick['name']))
+        SORT_Q.put(sub)
+        sent += 1
+    return sent
+
+
+def early_filed(label, tid):
+    return ('%s|%d' % (label, tid)) in read_lines(EARLY_FILED)
+
+
 def clear_partials(stage):
     """Removes part-written .mkv files left in a disc's work folder by a rip that was cut off (Rip Station restarted
     mid-rip). MakeMKV would otherwise stop and ask whether to overwrite one, and wait for an answer forever.
@@ -2942,6 +2979,17 @@ def rip_disc(disc_id, home=False, home_guess=False):
     total_bytes = max(1.0, sum(t['bytes'] for t in plan['titles']))
     done_bytes = 0.0
     made = []
+    filed_early = 0
+    early_at = [0.0]
+    def early():                                  # a movie of this disc that's ripped and picked: file it now
+        nonlocal filed_early
+        if not films:
+            return
+        early_at[0] = time.time()
+        try:
+            filed_early += file_early(stage, label, kind, d, made, share)
+        except Exception as e:
+            add_event('warn', "Couldn't send a finished movie off to be filed yet (%s) - it will be filed with the disc" % e)
     rip_t0 = time.time()
     for i, t in enumerate(plan['titles'], 1):
         row = rows[i - 1]
@@ -2954,6 +3002,12 @@ def rip_disc(disc_id, home=False, home_guess=False):
         want = '%s_t%02d.mkv' % (label, tid)
         want_path = os.path.join(stage, want)
         expect = t['bytes']
+        if films and not os.path.exists(want_path) and early_filed(label, tid):
+            row.update(status='kept', pct=100, note='filed earlier')     # sent off to be filed on an earlier try of this disc
+            add_event('ok', 'Title %d/%d (#%d) was ripped and filed earlier - skipped' % (i, len(ids), tid))
+            filed_early += 1
+            done_bytes += expect
+            continue
         # Resume: keep a complete rip of this title from an earlier try of this disc
         if os.path.exists(want_path) and title_done(want, os.path.getsize(want_path)):
             row.update(status='kept', pct=100, note='already ripped earlier', gb=round(os.path.getsize(want_path) / 2**30, 1))
@@ -3014,6 +3068,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
                         d['eta'] = round((1 - all_frac) * dt / da) if da > 0 else -1
                 except Exception:
                     pass
+                if films and time.time() - early_at[0] > 10:
+                    early()                              # you may pick a movie while the next one rips
                 poll_cmds_during_rip()
             if attempt > 1:
                 S['message'] = 'Letting the drive recover'
@@ -3071,6 +3127,8 @@ def rip_disc(disc_id, home=False, home_guess=False):
         if films:
             made[-1]['film'] = i
         done_bytes += expect
+        early()
+    early()
     R.verbose = False
     if plan.get('split') and made:
         cut = []
@@ -3085,7 +3143,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
     if home:
         job.update(mode='clips', discLabel=vol)
     elif films:
-        job['films'] = {str(f['n']): f['pick'] for f in d['films'] if f.get('pick')}
+        job['films'] = {str(f['n']): f['pick'] for f in d['films'] if f.get('pick') and any(m.get('film') == f['n'] for m in made)}
     elif shorts:
         job['shorts'] = shorts
     elif kind == 'Movie':
@@ -3105,13 +3163,21 @@ def rip_disc(disc_id, home=False, home_guess=False):
         if two:
             job.update(twoDisc=True, vol=vol, discNo=info['disc'])
     job['log'] = job_log_id('rip')
-    with open(os.path.join(stage, 'job.json'), 'w', encoding='utf-8') as fh:
-        json.dump(job, fh)
+    if made or not filed_early:
+        with open(os.path.join(stage, 'job.json'), 'w', encoding='utf-8') as fh:
+            json.dump(job, fh)
     append_line(RIPPED_FILE, disc_id)
-    SORT_Q.put(stage)
     took = fmt_time(time.time() - t0)
-    add_event('ok', "Finished ripping '%s' in %s. Filing it for Jellyfin." % (disc['name'], took))
-    add_history('rip', label, 'Ripped %d title(s) in %s' % (len(made), took), d['poster'])
+    if made or not filed_early:
+        SORT_Q.put(stage)
+        add_event('ok', "Finished ripping '%s' in %s. Filing it for Jellyfin." % (disc['name'], took))
+    else:                                         # every movie was already sent off to be filed
+        try:
+            os.rmdir(stage)
+        except Exception:
+            pass
+        add_event('ok', "Finished ripping '%s' in %s. Every movie on it was already sent to be filed." % (disc['name'], took))
+    add_history('rip', label, 'Ripped %d title(s) in %s' % (len(made) + filed_early, took), d['poster'])
     S['message'] = 'Ejecting'
     eject()
     notify('Disc done', '%s is ripped (%s). Insert the next disc.' % (disc['name'], took))
