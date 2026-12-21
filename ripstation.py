@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, struct, threading, subproce
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.20.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.21.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -561,6 +561,8 @@ def parse_info(lines):
             t['segs'] = [x.strip() for x in v.split(',') if x.strip()]
         elif a == 27:
             t['file'] = v
+        elif a == 16:
+            t['src'] = v                     # the playlist it plays on a Blu-ray: '00000.mpls'
     for t in titles.values():
         st = t.pop('streams', {})
         t['streams'] = [st[k] for k in sorted(st)]
@@ -2706,6 +2708,159 @@ def title_done(name, size):
     return ('%s|%d' % (name, size)) in read_lines(DONE_TITLES)
 
 
+def playlist_clips(mpls):
+    """The video files ('00102') a Blu-ray playlist plays, angles and extra paths included. Empty if it can't be read."""
+    try:
+        with open(mpls, 'rb') as f:
+            data = f.read()
+    except Exception:
+        return []
+    if data[:4] != b'MPLS':
+        return []
+    out = []
+    for c in re.findall(rb'(\d{5})M2TS', data):
+        c = c.decode()
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def get_discatt(work):
+    """Lets MakeMKV write its small disc key file (discatt.dat) for the disc in the drive, by starting a backup that
+    isn't unlocked and stopping it as soon as the file is there. Returns the file's path in work, or None."""
+    tmp = work + '-key'
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp, exist_ok=True)
+    found = {'p': None}
+    stop = threading.Event()
+    def watch():
+        while not stop.is_set():
+            for root, _dirs, names in os.walk(tmp):
+                if 'discatt.dat' in names:
+                    p = os.path.join(root, 'discatt.dat')
+                    try:
+                        if os.path.getsize(p) > 0:
+                            time.sleep(2)                    # let MakeMKV finish writing it
+                            found['p'] = p
+                            pr = R.proc
+                            if pr and pr.poll() is None:
+                                pr.kill()
+                            return
+                    except Exception:
+                        pass
+            stop.wait(1)
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    try:
+        run_makemkv(['backup', 'dev:' + DRIVE, tmp])
+    finally:
+        stop.set()
+        th.join(5)
+    if not found['p'] and os.path.exists(os.path.join(tmp, 'discatt.dat')):
+        found['p'] = os.path.join(tmp, 'discatt.dat')
+    out = None
+    if found['p']:
+        os.makedirs(work, exist_ok=True)
+        out = os.path.join(work, 'discatt.dat')
+        shutil.copyfile(found['p'], out)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
+def copy_disc_files(src, work, clips, row):
+    """Copies a Blu-ray's files the ordinary way into work: everything except the video files (BDMV/STREAM), and of
+    those only clips (all of them when clips is empty). Returns the bytes copied."""
+    todo = []
+    for root, dirs, names in os.walk(src):
+        rel = os.path.relpath(root, src)
+        parts = [] if rel == '.' else rel.replace('\\', '/').split('/')
+        if [x.upper() for x in parts[:2]] == ['BDMV', 'STREAM']:
+            if len(parts) > 2:                                   # SSIF (3D) and the like
+                continue
+            names = [n for n in names if not clips or os.path.splitext(n)[0] in clips]
+        for n in names:
+            todo.append((os.path.join(root, n), os.path.join(work, rel, n)))
+    total = max(1, sum(os.path.getsize(a) for a, _b in todo))
+    done = 0
+    t0 = time.time()
+    for a, b in todo:
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        with open(a, 'rb') as fi, open(b, 'wb') as fo:
+            while True:
+                if R.cancel:
+                    raise Cancelled()
+                buf = fi.read(CHUNK)
+                if not buf:
+                    break
+                fo.write(buf)
+                done += len(buf)
+                row['pct'] = round(100 * done / total, 2)
+                secs = time.time() - t0
+                if secs > 5:
+                    row['mbps'] = round(done / 2**20 / secs, 1)
+                    row['eta'] = round((total - done) * secs / done)
+                poll_cmds_during_rip()
+    return done
+
+
+def rip_from_copy(t, stage, want_path, row):
+    """The fallback when the drive can't rip a Blu-ray title directly: copy the disc's files the ordinary way, add
+    MakeMKV's disc key file (discatt.dat), and make the title from that copy, which needs no drive. MakeMKV's direct
+    read gave up on Pokémon Black and White disc 1's second movie (where the disc's second layer starts) while a
+    plain file copy of it was fine. Returns the made file, or None."""
+    work = os.path.join(stage, '.discfiles')
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        row.update(status='ripping', pct=0, eta=-1, mbps=0, note='getting the disc key')
+        add_event('info', "Trying another way: copying the disc's files and making title #%d from the copy" % t['id'])
+        drive_ready()
+        if not get_discatt(work):
+            add_event('warn', "MakeMKV didn't write the disc key file - can't make it from a copy")
+            return None
+        mnt = mount_disc()
+        if not mnt or not os.path.isdir(os.path.join(mnt, 'BDMV')):
+            add_event('warn', "Couldn't open the disc's files to copy them")
+            return None
+        try:
+            clips = playlist_clips(os.path.join(mnt, 'BDMV', 'PLAYLIST', t.get('src') or '')) if t.get('src') else []
+            need = sum(os.path.getsize(os.path.join(mnt, 'BDMV', 'STREAM', n)) for n in os.listdir(os.path.join(mnt, 'BDMV', 'STREAM'))
+                       if os.path.isfile(os.path.join(mnt, 'BDMV', 'STREAM', n)) and (not clips or os.path.splitext(n)[0] in clips))
+            if shutil.disk_usage(stage).free < need * 2.1:
+                add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
+                return None
+            row['note'] = 'copying the disc'
+            add_event('info', 'Copying %s from the disc (%.1f GB)' % ('video file ' + ', '.join(c + '.m2ts' for c in clips) if clips else 'all its files', need / 2**30))
+            copy_disc_files(mnt, work, clips, row)
+        finally:
+            umount_disc()
+        row.update(pct=0, eta=-1, mbps=0, note='making it from the copy')
+        lines, _code, _secs = run_makemkv(['info', 'file:' + work])
+        found = parse_info(lines)['titles']
+        same = [x for x in found if t.get('src') and x.get('src') == t['src']] or \
+               sorted([x for x in found if abs(x['dur'] - t['dur']) <= 3], key=lambda x: abs(x['dur'] - t['dur']))
+        if not same:
+            add_event('warn', "The copy didn't show title #%d (%d min)" % (t['id'], round(t['dur'] / 60)))
+            return None
+        before = set(os.listdir(stage))
+        def prog(cur, tot, secs):
+            row['pct'] = round(100 * max(0.0, min(1.0, tot)), 2)
+            poll_cmds_during_rip()
+        lines, code, secs = run_makemkv(['mkv', 'file:' + work, str(same[0]['id']), stage], prog)
+        new = [x for x in os.listdir(stage) if x not in before and x.lower().endswith('.mkv')]
+        saved = any(re.search(r'Copy complete\. [1-9]\d* titles saved', l) for l in lines)
+        if not new or not saved:
+            for x in new:
+                try: os.remove(os.path.join(stage, x))
+                except Exception: pass
+            add_event('warn', 'Making it from the copy failed too: %s' % ' | '.join(last_messages(lines)))
+            return None
+        os.replace(os.path.join(stage, new[0]), want_path)
+        add_event('ok', 'Title #%d made from a copy of the disc' % t['id'])
+        return want_path
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def file_early(stage, label, kind, d, made, share):
     """On a disc that holds several movies, sends each ripped movie that you've picked off to be filed right away,
     while the rest of the disc rips. It moves to a work folder of its own ('<disc> - movie N') with a job of its own,
@@ -3102,6 +3257,10 @@ def rip_disc(disc_id, home=False, home_guess=False):
             else:
                 break
         set_read_speed(None)
+        if not f and not home and str(t.get('src') or '').lower().endswith('.mpls'):   # a Blu-ray title
+            fb0 = time.time()
+            f = rip_from_copy(t, stage, want_path, row)          # read the disc's files the ordinary way instead
+            secs = time.time() - fb0
         if not f:
             row['status'] = 'failed'
             mark_careful(disc_id)

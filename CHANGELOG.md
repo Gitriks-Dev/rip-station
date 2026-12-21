@@ -11,6 +11,10 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.21.0] - 2026-12-21
+### Added
+- When the drive can't rip a movie on a Blu-ray (it keeps failing at the same spot, like the second movie on Pokémon Black and White disc 1), Rip Station now tries another way before giving up: it copies that movie's files off the disc the ordinary way, gets MakeMKV's small key file for the disc, and makes the movie from the copy on the NAS. The page shows "copying the disc" and then "making it from the copy". The copy is deleted afterwards. The trick was worked out by hand on this disc first.
+
 ## [24.20.0] - 2026-12-21
 ### Changed
 - On a disc that holds several movies, each movie you've picked is filed for Jellyfin as soon as it's ripped, while the rest of the disc keeps ripping. You no longer wait for the whole disc. A movie you haven't picked yet waits until you pick it, like before.
