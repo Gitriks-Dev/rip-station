@@ -29,7 +29,7 @@ disc_dir = os.path.join(tmp, 'disc')
 for rel, data in (('BDMV/PLAYLIST/00800.mpls', b'MPLS0200' + b'\x00' * 40 + b'00101M2TS'),
                   ('BDMV/PLAYLIST/00801.mpls', b'MPLS0200' + b'\x00' * 40 + b'00102M2TS'),
                   ('BDMV/STREAM/00101.m2ts', b'a' * 5000), ('BDMV/STREAM/00102.m2ts', b'b' * 5000),
-                  ('BDMV/index.bdmv', b'i'), ('AACS/Content000.cer', b'\x00\x80rest')):    # 4K-style: locked, tried anyway
+                  ('BDMV/index.bdmv', b'i'), ('AACS/Content000.cer', b'\x00\x80rest')):    # 4K-style
     open(os.path.join(disc_dir, rel), 'wb').write(data)
 
 disc = {'name': 'TWO TITLES', 'titles': [
@@ -82,7 +82,6 @@ check('Method 1 stopped on the switch, then Method 2 for the rest of the disc', 
 check('MakeMKV was stopped', len(killed), 1)
 check('both titles made', [r['status'] for r in d['titles']], ['done', 'done'])
 check('no "did not finish cleanly" warning for a switch', [e for e in events if 'did not finish cleanly' in e or 'try 1 failed' in e], [])
-check('a locked (4K) disc is still tried with Method 2', any('trying anyway' in e for e in events), True)
 check('the page knows the pick', d.get('want'), 2)
 
 check('nothing ripping: the switch says so', (rs.S.update(phase='waiting'), rs.handle_cmd('method', '2'))[1], 'nothing is ripping')

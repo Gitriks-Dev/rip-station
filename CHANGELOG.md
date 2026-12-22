@@ -11,6 +11,21 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.26.0] - 2026-12-22
+
+### Added
+- **Method 2 now gets movies off damaged discs.** It copies the way you saved Revenge of the Sith and A New Hope on the PC. Each piece of the movie is checked against the disc's own checksums. When the drive can't read a spot, Rip Station jumps past it and works back from the other side, so only the unreadable part is missing. It still starts by itself when Method 1 fails, for Blu-ray and 4K discs. DVDs are copied the way they were.
+- **It carries on when the drive drops out.** Rip Station first waits for the drive and restarts its USB connection. If that isn't enough, your phone tells you to unplug the drive and plug it back in, and the copy goes on by itself after that. It waits up to 12 hours.
+- **An unfinished copy is kept for 14 days.** Stop the rip or take the disc out, and the next try carries on from there. Spots that couldn't be read get another chance, in case you cleaned the disc.
+- **You're told what's missing.** The page, the history and your phone say where the gap is, like "about 4 seconds are missing at 1:05:23". If more than 30 seconds are missing, Rip Station asks before it files the movie.
+
+### Changed
+- Method 2 no longer warns that it probably won't work on 4K discs. The checksums show right away if the disc's 4K lock is on, and Rip Station then has MakeMKV open the disc again.
+- Method 2 copies only the video files the movie uses, not every file its playlist mentions.
+
+### Fixed
+- Unplugging the drive and plugging it back in no longer needs a restart when the NAS gives it a new name.
+
 ## [24.25.1] - 2026-12-21
 
 ### Fixed

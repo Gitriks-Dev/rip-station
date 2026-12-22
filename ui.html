@@ -905,7 +905,7 @@ function renderTop(){
 // ---- Method 1 / 2 / 3: pick how this disc is ripped; hover (or focus) a method to see its steps
 const METHOD_TIPS={
   1:'Method 1: straight from the disc\n1. MakeMKV reads the movie from the drive and unlocks it as it goes.\n2. It saves the movie file on the NAS.\nFastest, and works for most discs.',
-  2:'Method 2: from a copy of the disc\n1. Get the disc key: MakeMKV starts a backup just long enough to write its small key file.\n2. Copy the disc: the movie\'s files are copied off the disc the ordinary way, like any files.\n3. Make the movie: MakeMKV makes it from the copy on the NAS, without the drive. The copy is then deleted.\nHelps when the drive keeps failing at one spot. Discs that lock their video between the drive and the NAS (every 4K disc) probably won\'t work.',
+  2:'Method 2: from a copy of the disc\n1. Get the disc key: MakeMKV starts a backup just long enough to write its small key file.\n2. Copy the disc: only the movie\'s files, each piece checked against the disc\'s own checksums. Spots the drive can\'t read are jumped over, so only those are missing. If the drive drops out, it carries on once the drive is back; your phone tells you if you need to replug it.\n3. Make the movie: MakeMKV makes it from the copy on the NAS, without the drive. The copy is then deleted.\nFor discs with a damaged spot, 4K discs too. DVDs are copied the plain way.',
   3:'Method 3: the whole disc in one go\nFor discs with lots of short titles, like cartoons or episodes.\n1. MakeMKV reads the disc once and saves every title in one run, instead of reading the disc again before each title (about a minute each).\n2. Rip Station checks each title, and any that didn\'t come out whole is ripped again on its own with Method 1.\nIt stays on for the next discs until you pick Method 1 or 2. Not used on discs that also hold a long Play All or extras.'};
 function methodSwitch(d){
   const want=String(d.want||1), run=d.method?String(d.method):'';
@@ -1071,7 +1071,7 @@ function renderStage(){
     if(!fam) h+='<div class="kindrow"><button class="btn sm quiet" type="button" data-kind="1">'+ic('disc')+'<span class="t">'+(d.told?'Change what this disc is':'Wrong kind of disc?')+'</span></button>'+(d.told?'<small>Set by you: '+esc(d.told)+'</small>':'')+'</div>';
     if(d.pokemon) h+='<p class="pk"><i class="pball" role="img" aria-label="Pokémon"></i><span>'+(/^dvd/.test(art.dataset.media)?'<b>Pokémon DVD.</b> Once it\'s filed, each episode goes to the Upscaler for a 1080p version.':'<b>Pokémon.</b> Not a DVD, so it won\'t be upscaled.')+'</span></p>';
     h+=fmtHTML(d.formats,art.dataset.fmt);
-    if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:'Skip this disc'})+'</div></div>';
+    if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:r.decision.yes||'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:r.decision.no||'Skip this disc'})+'</div></div>';
     else h+='<div class="readout"><div class="pct" id="pct"'+(r.phase==='ripping'?' data-live="1"':'')+'></div><div class="eta"><b id="eta1"></b><span id="eta2"></span></div></div>'+
       '<div class="acts">'+btn({cmd:'cancel',label:'Stop this rip',icon:'stop',cls:'stop',arm:1,armLabel:'Tap again to stop'})+'</div>'+(fam?'':methodSwitch(d));
     rows=(d.titles||[]).length<2?'':(d.titles||[]).map((t,i)=>{

@@ -6,11 +6,11 @@ Rip Station (NAS edition)
   NAS, names everything for Jellyfin and files it into Movies / TV Shows, then ejects.
   The window is a web page served on port 8765.
 """
-import os, re, sys, json, time, glob, shutil, errno, struct, threading, subprocess, queue, traceback
+import os, re, sys, json, time, glob, shutil, errno, stat, struct, threading, subprocess, queue, traceback
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.25.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.26.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -1921,6 +1921,10 @@ class SwitchMethod(Exception):
     pass
 
 
+class GapRefused(RuntimeError):
+    pass
+
+
 
 
 
@@ -2746,22 +2750,6 @@ def playlist_clips(mpls):
     return out
 
 
-def bus_encrypted(root):
-    """True when a Blu-ray's content certificate says its video is also locked between the drive and the computer
-    (AACS bus encryption: every 4K Ultra HD Blu-ray, some regular ones). A plain file copy of such a disc can never
-    be unlocked afterwards, so Method 2 can't help. None when there's no certificate to read."""
-    for n in ('Content000.cer', 'Content001.cer', 'CONTENT000.CER', 'CONTENT001.CER'):
-        p = os.path.join(root, 'AACS', n)
-        try:
-            with open(p, 'rb') as f:
-                head = f.read(2)
-        except Exception:
-            continue
-        if len(head) == 2:
-            return bool(head[1] & 0x80)
-    return None
-
-
 def drive_index():
     """MakeMKV's number for our drive (its backup only takes 'disc:N', not 'dev:/dev/sr0'). 0 if it can't tell."""
     try:
@@ -2820,6 +2808,728 @@ def get_discatt(work):
     return out
 
 
+# ---------------- damaged discs: copying around the spots the drive can't read ----------------
+# A hand-run script, disc_copy.py (Dec 2026), saved Revenge of the Sith and A New Hope, 4K discs with one unreadable spot each that
+# made the drive drop out and MakeMKV give up. Method 2 copies the same way: every piece is checked against the disc's
+# own checksums, a bad spot is jumped over in growing steps and then worked back to from its far side, and what was
+# copied is remembered, so it carries on after the drive drops out, after Stop, or when the disc goes in again.
+SALV_UNIT = 96 * 2048                    # the disc stores one checksum per 192 KB of video
+SALV_BLOCK = SALV_UNIT * 10              # about 2 MB, copied and remembered as one piece
+S_TODO, S_DONE, S_BAD, S_SKIP = 0, 1, 2, 4   # S_BAD: failed to read; S_SKIP: jumped over, tried again at the end
+SALV_JUMP = 512                          # jump at most this many pieces (about 1 GB)
+SALV_READ_SECS = 240                     # one read that takes longer than this: the drive hangs
+SALV_WAIT_HOURS = 12                     # how long to wait for the drive to be plugged in again
+SALV_KEEP_DAYS = 14                      # an unfinished copy is cleaned up after this long
+SALV_ASK_SECS = 30                       # ask before filing a movie that misses more than this
+SALV_NOTE = 'Copy kept: put the disc in again within %d days and it carries on from there.' % SALV_KEEP_DAYS
+
+
+def content_hashes(aacs, clip, size):
+    """The disc's own checksums (the last 8 bytes of a SHA-256) for each 192 KB of a video file, from
+    AACS/ContentHash*.tbl. None when the disc has none that cover the whole file."""
+    out = [None] * (size // SALV_UNIT)
+    try:
+        for i in (0, 1):
+            p = os.path.join(aacs, 'ContentHash%03d.tbl' % i)
+            if i and not os.path.exists(p):
+                break                                            # a single-layer disc has one table
+            with open(p, 'rb') as fh:
+                tbl = fh.read()
+            entries, p, last = [], 0, -1
+            while p + 12 <= len(tbl):
+                start, num, off = struct.unpack('>III', tbl[p:p + 12])
+                if start <= last or num > 99999 or start > last + 10 ** 6:
+                    break
+                entries.append((start, num, off))
+                last = start
+                p += 12
+            if not entries:
+                continue
+            first, total = entries[0][0], (len(tbl) - p) // 8
+            for n, (start, num, off) in enumerate(entries):
+                if num != clip:
+                    continue
+                end = entries[n + 1][0] if n + 1 < len(entries) else first + total
+                for k in range(end - start):
+                    q = p + (start - first + k) * 8
+                    if off + k < len(out):
+                        out[off + k] = tbl[q:q + 8]
+    except OSError:
+        return None
+    return None if None in out else out
+
+
+class SpotReader:
+    """Reads pieces of a file on the disc in a thread of its own, so the page and its buttons keep working while the
+    drive struggles, and a read that never comes back doesn't hold up everything."""
+    def __init__(self, path):
+        self.path = path
+        self.q = queue.Queue()
+        self.dead = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        fd = None
+        while True:
+            job = self.q.get()
+            if job is None:
+                break
+            pos, n, fresh, box, done = job
+            try:
+                if fd is None:
+                    fd = os.open(self.path, os.O_RDONLY)
+                    self._advise(fd, 0, 0, 'POSIX_FADV_RANDOM')  # no reading ahead into a bad spot
+                if fresh:                                        # read the disc again, not the NAS's memory of it
+                    self._advise(fd, pos, n, 'POSIX_FADV_DONTNEED')
+                buf = b''
+                while len(buf) < n:
+                    x = disc_pread(fd, n - len(buf), pos + len(buf))
+                    if not x:
+                        raise OSError(5, 'short read')
+                    buf += x
+                box.append(buf)
+            except OSError as e:
+                box.append(e)
+            done.set()
+        if fd is not None:
+            try: os.close(fd)
+            except OSError: pass
+
+    @staticmethod
+    def _advise(fd, pos, n, what):
+        try:
+            os.posix_fadvise(fd, pos, n, getattr(os, what))
+        except (AttributeError, OSError):
+            pass
+
+    def read(self, pos, n, tick, fresh=False):
+        if self.dead:
+            raise OSError(5, 'the drive stopped answering')
+        box, done = [], threading.Event()
+        self.q.put((pos, n, fresh, box, done))
+        t0 = time.time()
+        while not done.wait(1):
+            tick()
+            if time.time() - t0 > SALV_READ_SECS:
+                self.dead = True
+                raise OSError(5, 'the drive stopped answering')
+        if isinstance(box[0], OSError):
+            raise box[0]
+        return box[0]
+
+    def close(self):
+        self.q.put(None)
+
+
+disc_pread = os.pread
+
+
+def salvage_map(mapfile, dst, size):
+    """What is already copied of a video file, one byte per piece. All S_TODO for a new copy."""
+    blocks = (size + SALV_BLOCK - 1) // SALV_BLOCK
+    try:
+        if os.path.getsize(dst) == size:
+            with open(mapfile, 'rb') as fh:
+                old = fh.read()
+            if len(old) == blocks:
+                return bytearray(old)
+    except OSError:
+        pass
+    return bytearray(blocks)
+
+
+def salvage_clip(src, dst, mapfile, hashes, size, tick, trust=False):
+    """Copies one video file off a disc that may be damaged, as far as it can be read. Returns
+    'done'    every piece was tried (the map says which ones can't be read),
+    'dropped' the drive stopped reading the disc,
+    'locked'  nothing matches the disc's checksums (a 4K disc's lock is on); not said when trust is set.
+    tick(copied bytes of this file) is called all the time; it may raise to stop the copy."""
+    state = salvage_map(mapfile, dst, size)
+    blocks = len(state)
+
+    def good(pos, data):
+        return hashes is None or all(hashlib.sha256(data[i:i + SALV_UNIT]).digest()[-8:] == hashes[(pos + i) // SALV_UNIT]
+                                     for i in range(0, len(data) - SALV_UNIT + 1, SALV_UNIT))
+
+    def have():
+        return min(size, state.count(S_DONE) * SALV_BLOCK)
+
+    # the last tenth first (a bad spot is often near the end), then the rest, then the jumped-over parts from the far side back
+    tail = blocks * 9 // 10
+    todo = [b for b in list(range(tail, blocks)) + list(range(tail)) if state[b] == S_TODO]
+    if not todo and S_SKIP not in state:
+        return 'done'
+
+    def failed(b):
+        if state[b] == S_SKIP:                       # coming back from the far side: all between here and the bad spot is bad
+            while b >= 0 and state[b] == S_SKIP:
+                state[b] = S_BAD
+                b -= 1
+            return
+        state[b] = S_BAD
+        lo = b
+        while lo > 0 and state[lo - 1] in (S_BAD, S_SKIP):
+            lo -= 1
+        for i in range(b + 1, min(blocks, b + 1 + min(SALV_JUMP, max(2, 2 * (b - lo + 1))))):
+            if state[i] == S_TODO:
+                state[i] = S_SKIP
+
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.makedirs(os.path.dirname(mapfile), exist_ok=True)
+    out = open(dst, 'r+b' if os.path.exists(dst) else 'w+b')
+    out.truncate(size)
+
+    def save():
+        out.flush()
+        os.fsync(out.fileno())                       # the video first, then the note that it's there
+        with open(mapfile + '.new', 'wb') as fh:
+            fh.write(state)
+        os.replace(mapfile + '.new', mapfile)
+
+    reader = SpotReader(src)
+    known = next((b for b in range(blocks - 1) if state[b] == S_DONE), None)    # a piece that reads fine
+    verified = 0
+
+    def read_good(b, tries=1, fresh=False):
+        """The piece's bytes, or why it couldn't be read."""
+        pos, want, why = b * SALV_BLOCK, min(SALV_BLOCK, size - b * SALV_BLOCK), ''
+        for n in range(tries):
+            try:
+                x = reader.read(pos, want, lambda: tick(have()), fresh or n > 0)
+                if good(pos, x):
+                    return x, ''
+                why = 'checksum mismatch'
+            except OSError as e:
+                why = e.strerror or str(e)
+        return None, why
+
+    def one(b):
+        nonlocal verified, known
+        x, why = read_good(b, 2)
+        if x is None:
+            if why == 'checksum mismatch' and not verified and not trust:
+                return 'locked'
+            failed(b)
+            save()
+            job_log_write("[INFO ] Can't read %s at %.2f of %.2f GB (%s)" % (os.path.basename(src), b * SALV_BLOCK / 2**30, size / 2**30, why))
+            if reader.dead or not os.path.exists(src) or (known is not None and read_good(known, 1, True)[0] is None):
+                return 'dropped'                     # even a piece that was fine before doesn't read any more
+            return ''
+        out.seek(b * SALV_BLOCK)
+        out.write(x)
+        state[b] = S_DONE
+        verified += 1
+        if known is None and b < blocks - 1:
+            known = b
+        if verified % 100 == 0:
+            save()
+        tick(have())
+        return ''
+
+    try:
+        for b in todo:
+            if state[b] == S_TODO:
+                r = one(b)
+                if r:
+                    return r
+        for b in range(blocks - 1, -1, -1):
+            if state[b] == S_SKIP:
+                r = one(b)
+                if r:
+                    return r
+        return 'done'
+    finally:
+        try:
+            save()
+        finally:
+            out.close()
+            reader.close()
+
+
+def playlist_items(mpls):
+    """The pieces of video a Blu-ray playlist plays, in order: [(file number, start, end)] in seconds on the file's own clock."""
+    try:
+        with open(mpls, 'rb') as fh:
+            d = fh.read()
+        o = struct.unpack('>I', d[8:12])[0]
+        n = struct.unpack('>H', d[o + 6:o + 8])[0]
+        q, out = o + 10, []
+        for _ in range(n):
+            ln = struct.unpack('>H', d[q:q + 2])[0]
+            a, b = struct.unpack('>II', d[q + 14:q + 22])
+            out.append((d[q + 2:q + 7].decode(), a / 45000.0, b / 45000.0))
+            q += 2 + ln
+        return out
+    except Exception:
+        return []
+
+
+def clip_times(clpi):
+    """Where each full picture of a video file is, from its CLIPINF file: [(byte, seconds)]. Empty if it can't tell."""
+    try:
+        with open(clpi, 'rb') as fh:
+            d = fh.read()
+        cpi = struct.unpack('>I', d[16:20])[0]
+        if not struct.unpack('>I', d[cpi:cpi + 4])[0]:
+            return []
+        base = cpi + 6                                           # the table of pictures; its first entry is the main video
+        if not d[base + 1]:
+            return []
+        bits = int.from_bytes(d[base + 4:base + 10], 'big')
+        coarse, fine = (bits >> 18) & 0xffff, bits & 0x3ffff
+        top = base + struct.unpack('>I', d[base + 10:base + 14])[0]
+        ftop = top + struct.unpack('>I', d[top:top + 4])[0]
+        cs = []
+        for i in range(coarse):
+            a, spn = struct.unpack('>II', d[top + 4 + i * 8:top + 12 + i * 8])
+            cs.append((a >> 14, a & 0x3fff, spn))
+        out = []
+        for i, (first, pts, spn) in enumerate(cs):
+            for j in range(first, cs[i + 1][0] if i + 1 < coarse else fine):
+                v = struct.unpack('>I', d[ftop + j * 4:ftop + j * 4 + 4])[0]
+                out.append((((spn & ~0x1ffff) + (v & 0x1ffff)) * 192,
+                            (((pts & ~1) << 18) + (((v >> 17) & 0x7ff) << 8)) / 45000.0))
+        return out
+    except Exception:
+        return []
+
+
+def film_gaps(work, src, bad):
+    """Which parts of the movie are missing: [(start, end)] in seconds from its beginning. bad: {file number: [(from, to)]}
+    in bytes. The picture is back at the first full picture after the bad spot. None when the disc doesn't tell."""
+    items = playlist_items(os.path.join(work, 'BDMV', 'PLAYLIST', src))
+    gaps, at = [], 0.0
+    for clip, a, b in items:
+        spots = bad.get(clip)
+        if spots:
+            times = clip_times(os.path.join(work, 'BDMV', 'CLIPINF', clip + '.clpi'))
+            if not times:
+                return None
+            for x, y in spots:
+                s = max([t for p, t in times if p <= x] or [a])
+                e = min([t for p, t in times if p >= y] or [b])
+                s, e = max(s, a), min(e, b)
+                if e > s:
+                    gaps.append((at + s - a, at + e - a))
+        at += b - a
+    if not items:
+        return None
+    out = []
+    for g in sorted(gaps):
+        if out and g[0] <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], g[1]))
+        else:
+            out.append(g)
+    return out
+
+
+def clock(sec):
+    sec = int(sec + 0.05)                            # the disc keeps its times in steps of 6 ms
+    return '%d:%02d:%02d' % (sec // 3600, sec % 3600 // 60, sec % 60)
+
+
+def gap_text(gaps):
+    """'about 3 seconds are missing at 1:05:23', for the page, the log and the phone."""
+    secs = max(1, round(sum(b - a for a, b in gaps)))
+    much = '%d second%s' % (secs, '' if secs == 1 else 's') if secs < 120 else '%d minutes' % round(secs / 60)
+    where = ', '.join(clock(a) for a, _b in gaps[:4]) + (' and %d more places' % (len(gaps) - 4) if len(gaps) > 4 else '')
+    return 'about %s %s missing at %s' % (much, 'is' if much == '1 second' else 'are', where)
+
+
+# ---- getting the drive back after it dropped out ----
+def drive_status():
+    if FAKE_DISC or FAKE_MOUNT:
+        return CDS_DISC_OK
+    try:
+        fd = os.open(DRIVE, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return fcntl.ioctl(fd, CDROM_DRIVE_STATUS, CDSL_CURRENT)
+        finally:
+            os.close(fd)
+    except OSError:
+        return -1
+
+
+def make_node(path, dev_file, kind):
+    """Makes a device file the container doesn't have: it only gets the ones that were there when it started, and a
+    drive that's plugged in again may come back under another name."""
+    with open(dev_file) as f:
+        major, minor = [int(x) for x in f.read().split(':')]
+    dev = os.makedev(major, minor)
+    try:
+        if os.stat(path).st_rdev == dev:
+            return
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.mknod(path, 0o660 | kind, dev)
+
+
+def find_drive():
+    """After the drive was plugged in again: finds it, also when it's now sr1 instead of sr0. True when it's there."""
+    global DRIVE
+    if FAKE_DISC or FAKE_MOUNT or not DRIVE.startswith('/dev/sr'):
+        return drive_present()
+    try:
+        names = sorted(x for x in os.listdir('/sys/block') if x.startswith('sr'))
+        if not names:
+            return False
+        name = os.path.basename(DRIVE)
+        if name not in names:
+            name = names[0]
+        make_node('/dev/' + name, '/sys/block/%s/dev' % name, stat.S_IFBLK)
+        sgs = '/sys/block/%s/device/scsi_generic' % name           # MakeMKV talks to the drive through its sg device
+        for sg in (os.listdir(sgs) if os.path.isdir(sgs) else []):
+            make_node('/dev/' + sg, '%s/%s/dev' % (sgs, sg), stat.S_IFCHR)
+        if DRIVE != '/dev/' + name:
+            add_event('info', 'The drive is now called %s' % name)
+            DRIVE = S['drive'] = '/dev/' + name
+        return True
+    except OSError as e:
+        add_event('debug', "Couldn't set up the drive again: %s" % e)
+        return False
+
+
+def drive_usb():
+    """(the drive's own USB device in /sys, its number on the bus), or (None, None). The number changes at every plug-in."""
+    try:
+        p = os.path.realpath('/sys/block/%s/device' % os.path.basename(DRIVE))
+        while p.startswith('/sys/') and len(p) > 6:
+            if os.path.exists(os.path.join(p, 'devnum')):
+                with open(os.path.join(p, 'devnum')) as f:
+                    return p, f.read().strip()
+            p = os.path.dirname(p)
+    except OSError:
+        pass
+    return None, None
+
+
+def usb_reset(dev):
+    """Restarts the drive's USB connection without touching the cable. Only ever the drive itself, no other USB device."""
+    if not dev or not os.path.isdir(dev):
+        return False
+    try:
+        with open(os.path.join(dev, 'authorized'), 'w') as f:
+            f.write('0')
+        time.sleep(5)
+    except OSError as e:
+        add_event('debug', 'USB restart: %s' % e)
+        return False
+    finally:
+        try:
+            with open(os.path.join(dev, 'authorized'), 'w') as f:
+                f.write('1')
+        except OSError as e:
+            add_event('debug', 'USB restart: %s' % e)
+    return True
+
+
+def same_disc(mnt, work):
+    """True when the disc in the drive is the one work was copied from. None when work has nothing to compare yet."""
+    for rel in (('AACS', 'Unit_Key_RO.inf'), ('AACS', 'ContentHash000.tbl'), ('BDMV', 'index.bdmv')):
+        a, b = os.path.join(mnt, *rel), os.path.join(work, *rel)
+        if os.path.exists(b):
+            try:
+                with open(a, 'rb') as x, open(b, 'rb') as y:
+                    return x.read() == y.read()
+            except OSError:
+                return False
+    return None
+
+
+def reopen_disc(work, tick):
+    """Has MakeMKV open the disc again, which keeps a 4K disc's lock off until the disc is ejected or the drive drops
+    out, and mounts it. Returns the mount, or None when the disc doesn't read."""
+    R.stuck = False
+    lines, _code, _secs = run_makemkv(['info', 'dev:' + DRIVE], lambda *_a: tick())
+    R.stuck = False                                  # a drive that hangs here is dealt with here, not by ejecting
+    if R.cancel:
+        raise Cancelled()
+    if not FAKE_MOUNT and not parse_info(lines)['titles']:
+        return None
+    mnt = mount_disc()
+    return mnt if mnt and same_disc(mnt, work) is not False else None
+
+
+def recover_drive(work, tick, hands=False):
+    """The drive dropped the disc: gets it back by waiting, then by restarting its USB connection, and else asks for
+    the cable to be unplugged and plugged in again, and waits for that. hands: go straight to asking.
+    Returns the mounted disc, or None after SALV_WAIT_HOURS."""
+    def ready(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            if find_drive() and drive_status() == CDS_DISC_OK:
+                wait(10)
+                return True
+            wait(3)
+        return False
+
+    def wait(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            tick()
+            time.sleep(min(1, secs))
+
+    umount_disc(lazy=True)
+    dev, num = drive_usb()
+    if not hands:
+        tick('Method 2: the drive dropped out, getting it back')
+        add_event('warn', 'The drive dropped out. What was copied so far is kept; trying to get the drive back')
+        for reset in (False, True):
+            if reset:
+                add_event('info', "Restarting the drive's USB connection")
+                if not usb_reset(dev):
+                    break
+            if ready(60):
+                mnt = reopen_disc(work, tick)
+                if mnt:
+                    add_event('ok', 'The drive is back' + (' after restarting its USB connection' if reset else ''))
+                    return mnt
+                umount_disc(lazy=True)
+        dev, num = drive_usb()
+    ask = 'Unplug the disc drive from the NAS, wait a minute, and plug it back in with the disc in it. It carries on by itself.'
+    end, asked = time.time() + SALV_WAIT_HOURS * 3600, 0
+    while time.time() < end:
+        if asked < 3:
+            asked += 1
+            add_event('warn', 'The drive needs a hand. ' + ask)
+            notify('Replug the disc drive', ask)
+        away = False
+        while time.time() < end:
+            tick('Method 2 is waiting for you: unplug the drive, wait a minute, plug it back in')
+            there = find_drive() and drive_status() == CDS_DISC_OK
+            if not there or drive_usb()[1] != num:
+                away = True
+            if there and away:
+                break
+            wait(3)
+        else:
+            break
+        wait(10)
+        tick('Method 2: opening the disc again')
+        mnt = reopen_disc(work, tick)
+        if mnt:
+            add_event('ok', 'The drive is back, carrying on with the copy')
+            return mnt
+        umount_disc(lazy=True)
+        num = drive_usb()[1]
+    add_event('warn', "The drive didn't come back within %d hours" % SALV_WAIT_HOURS)
+    return None
+
+
+SALV_SMALL = ('AACS', 'BDMV/CLIPINF', 'BDMV/PLAYLIST', 'BDMV/index.bdmv', 'BDMV/MovieObject.bdmv')
+
+
+def copy_small_files(mnt, work, tick):
+    """Copies a Blu-ray's small files (keys, checksums, playlists), leaving out the ones that are already there."""
+    for item in SALV_SMALL:
+        top = os.path.join(mnt, *item.split('/'))
+        files = [os.path.join(r, x) for r, _d, xs in os.walk(top) for x in xs] if os.path.isdir(top) else [top]
+        for s in files:
+            if not os.path.exists(s) and s == top:
+                continue
+            b = os.path.join(work, os.path.relpath(s, mnt))
+            if os.path.exists(b) and os.path.getsize(b) == os.path.getsize(s):
+                continue
+            os.makedirs(os.path.dirname(b), exist_ok=True)
+            shutil.copyfile(s, b + '.part')
+            os.replace(b + '.part', b)
+            tick()
+
+
+def allocated(path):
+    """How much room the files in a folder really take (a part-copied file has its full size from the start)."""
+    n = 0
+    for r, _d, xs in os.walk(path):
+        for x in xs:
+            try: n += os.stat(os.path.join(r, x)).st_blocks * 512
+            except OSError: pass
+    return n
+
+
+def title_clips(mpls, t):
+    """The video files a title needs: the ones MakeMKV lists for it when they're all in the playlist, else every one
+    the playlist names (it may also name some this title doesn't use)."""
+    clips = playlist_clips(mpls)
+    segs = []
+    for s in t.get('segs') or []:
+        m = re.match(r'^(\d+)(?:-(\d+))?$', s)
+        if not m:
+            return clips
+        segs += ['%05d' % n for n in range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1)]
+    segs = list(dict.fromkeys(segs))
+    return segs if segs and all(s in clips for s in segs) else clips
+
+
+def salvage_disc(t, work, maps, show):
+    """Method 2's first two steps for a Blu-ray: the disc key and the title's video files, around damaged spots and
+    drive dropouts. Returns {file number: [(from, to)] unreadable bytes}, or None when it can't be done."""
+    now = {'step': 'Method 2, step 1 of 3: getting the disc key', 'frac': 0, 'mbps': 0, 'eta': -1}
+    def tick(step=None):
+        if step:
+            now.update(step=step, mbps=0, eta=-1)
+        show(now['step'], now['frac'], now['mbps'], now['eta'])
+        if R.cancel:
+            raise Cancelled()
+
+    tick()
+    drive_ready()
+    find_drive()
+    mnt = mount_disc()
+    if R.cancel:
+        raise Cancelled()
+    if mnt and same_disc(mnt, work) is False:                    # left from another disc with the same name
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(maps, ignore_errors=True)
+    if os.path.isdir(maps):
+        for x in os.listdir(maps):                               # the disc may have been cleaned: try its bad spots again
+            p = os.path.join(maps, x)
+            with open(p, 'rb') as fh:
+                old = fh.read()
+            with open(p, 'wb') as fh:
+                fh.write(old.replace(bytes([S_BAD]), bytes([S_TODO])).replace(bytes([S_SKIP]), bytes([S_TODO])))
+        add_event('info', 'Carrying on with the copy that was started earlier')
+    clips, sizes, hashes, stuck, locked = [], {}, {}, 0, 0
+    speed = [time.time(), None]
+
+    def copied():
+        return sum(min(sizes[c], salvage_map(os.path.join(maps, c), os.path.join(work, 'BDMV', 'STREAM', c + '.m2ts'),
+                                             sizes[c]).count(S_DONE) * SALV_BLOCK) for c in clips)
+
+    while True:
+        before = copied()
+        result = 'dropped'
+        if mnt:
+            try:
+                if not os.path.isdir(os.path.join(mnt, 'BDMV')):
+                    add_event('warn', "Method 2: couldn't open the disc's files to copy them")
+                    return None
+                copy_small_files(mnt, work, tick)
+                if not os.path.exists(os.path.join(work, 'discatt.dat')):
+                    umount_disc()
+                    got = get_discatt(work)
+                    tick()
+                    mnt = mount_disc()
+                    if not got:
+                        raise OSError(5, "MakeMKV didn't write the disc key file")
+                    if not mnt:
+                        raise OSError(5, "the disc doesn't open")
+                if not clips:
+                    clips = title_clips(os.path.join(work, 'BDMV', 'PLAYLIST', t['src']), t) if t['src'].lower().endswith('.mpls') \
+                        else [os.path.splitext(t['src'])[0]]
+                    sizes = {c: os.path.getsize(os.path.join(mnt, 'BDMV', 'STREAM', c + '.m2ts')) for c in clips}
+                    if not clips:
+                        add_event('warn', "Method 2: the disc doesn't say which video files title #%d uses" % t['id'])
+                        return None
+                    need = sum(sizes.values())
+                    if shutil.disk_usage(work).free + allocated(work) < need * 2.1:
+                        add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
+                        return None
+                    for c in clips:
+                        hashes[c] = content_hashes(os.path.join(work, 'AACS'), int(c), sizes[c])
+                    add_event('info', 'Copying video file %s from the disc (%.1f GB)%s' % (', '.join(c + '.m2ts' for c in clips), need / 2**30,
+                              '' if all(h is not None for h in hashes.values()) else ", without checking it: the disc has no checksums for it"))
+                    before = copied()
+                total = max(1, sum(sizes.values()))
+                speed[:] = [time.time(), None]
+                now['step'] = 'copying'
+                for c in clips:
+                    other = copied() - min(sizes[c], salvage_map(os.path.join(maps, c), os.path.join(work, 'BDMV', 'STREAM', c + '.m2ts'),
+                                                                 sizes[c]).count(S_DONE) * SALV_BLOCK)
+                    def file_tick(have, other=other):
+                        n = other + have
+                        if speed[1] is None:
+                            speed[1] = n
+                        secs = time.time() - speed[0]
+                        rate = (n - speed[1]) / secs if secs > 5 else 0
+                        now.update(step='Method 2, step 2 of 3: copying the disc (%.1f of %.1f GB)' % (n / 2**30, total / 2**30),
+                                   frac=n / total, mbps=round(rate / 2**20, 1), eta=round((total - n) / rate) if rate > 0 else -1)
+                        tick()
+                    result = salvage_clip(os.path.join(mnt, 'BDMV', 'STREAM', c + '.m2ts'), os.path.join(work, 'BDMV', 'STREAM', c + '.m2ts'),
+                                          os.path.join(maps, c), hashes[c], sizes[c], file_tick, trust=locked > 0 and copied() > 0)
+                    if result != 'done':
+                        break
+            except OSError as e:
+                add_event('info', 'Method 2: the drive had trouble (%s)' % (e.strerror or e))
+                result = 'dropped'
+        if result == 'done':
+            break
+        if result == 'locked':
+            locked += 1
+            if locked > 2:
+                add_event('warn', "Method 2: what the drive reads doesn't match the disc's own checksums. The disc's 4K lock stays on")
+                return None
+            add_event('info', "What the drive reads doesn't match the disc's checksums, so its lock is on - opening the disc in MakeMKV again")
+            umount_disc()
+            mnt = reopen_disc(work, tick)
+            if mnt:
+                continue
+        if clips and not any(set(salvage_map(os.path.join(maps, c), os.path.join(work, 'BDMV', 'STREAM', c + '.m2ts'), sizes[c]))
+                             & {S_TODO, S_SKIP} for c in clips):
+            break                                                # it dropped on the last piece: the drive isn't needed any more
+        # a drive that keeps dropping without copying anything more: a USB restart isn't enough, and in the end nothing is
+        stuck = 0 if copied() > before else stuck + 1
+        if stuck >= 6:
+            add_event('warn', "Method 2: the drive keeps dropping out without getting any further")
+            return None
+        mnt = recover_drive(work, tick, hands=stuck >= 2)
+        if not mnt:
+            return None
+    bad = {}
+    for c in clips:
+        state = salvage_map(os.path.join(maps, c), os.path.join(work, 'BDMV', 'STREAM', c + '.m2ts'), sizes[c])
+        for b, x in enumerate(state):
+            if x != S_DONE:
+                spots = bad.setdefault(c, [])
+                if spots and spots[-1][1] == b * SALV_BLOCK:
+                    spots[-1] = (spots[-1][0], min(sizes[c], (b + 1) * SALV_BLOCK))
+                else:
+                    spots.append((b * SALV_BLOCK, min(sizes[c], (b + 1) * SALV_BLOCK)))
+    return bad
+
+
+def drop_copy(stage):
+    for x in ('.discfiles', '.discfiles-map', '.discfiles-key'):
+        shutil.rmtree(os.path.join(stage, x), ignore_errors=True)
+
+
+def clear_old_copies():
+    """Removes copies of discs that were never finished and not touched for SALV_KEEP_DAYS: up to 60 GB each."""
+    for share in (MOVIES, TV):
+        for m in glob.glob(os.path.join(glob.escape(os.path.join(share, STAGE_DIR)), '*', '.discfiles')):
+            stage = os.path.dirname(m)
+            maps = m + '-map'
+            try:
+                last = max([os.path.getmtime(m)] + [os.path.getmtime(os.path.join(maps, x)) for x in (os.listdir(maps) if os.path.isdir(maps) else [])])
+                if time.time() - last > SALV_KEEP_DAYS * 86400:
+                    drop_copy(stage)
+                    add_event('info', "Removed the unfinished copy of '%s', not touched for %d days" % (os.path.basename(stage), SALV_KEEP_DAYS))
+            except OSError:
+                pass
+
+
+def ask_about_gap(name, text):
+    """A movie misses more than a little: files it or not is asked on the page. True to file it."""
+    was = S.get('phase')
+    R.decision = None
+    S['decision'] = {'text': 'The disc is too damaged to copy all of it: %s. File the movie anyway?' % text, 'yes': 'File it anyway', 'no': "Don't file it"}
+    S['phase'] = 'deciding'
+    add_event('warn', 'Waiting for your decision: %s' % text)
+    notify('Part of the movie is missing', '%s: %s. File it anyway? Waiting for you in Rip Station.' % (name, text))
+    try:
+        while R.decision is None and not R.cancel and not R.quit:
+            time.sleep(0.5)
+            poll_cmds_during_rip()
+    finally:
+        S['decision'] = None
+        S['phase'] = was
+    if R.cancel or R.quit:
+        raise Cancelled()
+    return R.decision == 'yes'
+
+
+
 class DiscReadError(Exception):
     """The drive couldn't read the disc while Method 2 copied its files."""
     def __init__(self, done, total, err):
@@ -2827,17 +3537,11 @@ class DiscReadError(Exception):
         self.done, self.total = done, total
 
 
-def copy_disc_files(src, work, clips, show):
-    """Copies a Blu-ray's files the ordinary way into work: everything except the video files (BDMV/STREAM), and of
-    those only clips (all of them when clips is empty). Returns the bytes copied."""
+def copy_disc_files(src, work, show):
+    """Copies a DVD's files the ordinary way into work. Returns the bytes copied."""
     todo = []
-    for root, dirs, names in os.walk(src):
+    for root, _dirs, names in os.walk(src):
         rel = os.path.relpath(root, src)
-        parts = [] if rel == '.' else rel.replace('\\', '/').split('/')
-        if clips and [x.upper() for x in parts[:2]] == ['BDMV', 'STREAM']:
-            if len(parts) > 2:                                   # SSIF (3D) and the like
-                continue
-            names = [n for n in names if not clips or os.path.splitext(n)[0] in clips]
         for n in names:
             todo.append((os.path.join(root, n), os.path.join(work, rel, n)))
     total = max(1, sum(os.path.getsize(a) for a, _b in todo))
@@ -2864,53 +3568,55 @@ def copy_disc_files(src, work, clips, show):
 
 
 def rip_from_copy(t, stage, want_path, show):
-    """Method 2, when Method 1 (ripping straight from the drive) fails: copy the disc's files the ordinary way and
-    make the title from that copy, which needs no drive. A Blu-ray also needs MakeMKV's disc key file (discatt.dat)
-    next to the copy. MakeMKV's direct read gave up on Pokémon Black and White disc 1's second movie while a plain
-    file copy of it was fine. Returns the made file, or None."""
+    """Method 2, when Method 1 (ripping straight from the drive) fails: copy the disc's files and make the title from
+    that copy, which needs no drive. A Blu-ray also needs MakeMKV's disc key file (discatt.dat) next to the copy, and
+    is copied around the spots the drive can't read (salvage_disc). Returns the made file, or None. What's missing from
+    the movie, if anything, is left in t['gap']. An unfinished Blu-ray copy is kept, to carry on from later."""
     work = os.path.join(stage, '.discfiles')
-    shutil.rmtree(work, ignore_errors=True)
-    bd = str(t.get('src') or '').lower().endswith('.mpls')
+    maps = work + '-map'
+    bd = str(t.get('src') or '').lower().endswith(('.mpls', '.m2ts'))
+    t.pop('gap', None)
+    done = False
     try:
-        show('Method 2, step 1 of 3: getting the disc key' if bd else 'Method 2: getting ready', 0)
         add_event('info', ("Method 2 for title #%d (picked on the page)" if R.method == 2 else "Method 1 didn't work for title #%d - trying Method 2")
                   % t['id'] + ": copying the disc's files and making it from the copy")
-        drive_ready()
         if bd:
-            mnt = mount_disc()
-            locked = bus_encrypted(mnt) if mnt else None
-            umount_disc()
-            if locked:
-                add_event('warn', "This disc locks its video between the drive and the NAS (every 4K disc does), "
-                                  "so Method 2 will probably not work on it - trying anyway")
-        if bd and not get_discatt(work):
-            add_event('warn', "Method 2: MakeMKV didn't write the disc key file - can't make it from a copy")
-            return None
-        mnt = mount_disc()
-        top = 'BDMV' if bd else 'VIDEO_TS'
-        if not mnt or not os.path.isdir(os.path.join(mnt, top)):
-            add_event('warn', "Method 2: couldn't open the disc's files to copy them")
-            return None
-        try:
-            clips = playlist_clips(os.path.join(mnt, 'BDMV', 'PLAYLIST', t['src'])) if bd else []
-            if bd:
-                sdir = os.path.join(mnt, 'BDMV', 'STREAM')
-                need = sum(os.path.getsize(os.path.join(sdir, n)) for n in os.listdir(sdir)
-                           if os.path.isfile(os.path.join(sdir, n)) and (not clips or os.path.splitext(n)[0] in clips))
-            else:
-                need = path_size(mnt)
-            if shutil.disk_usage(stage).free < need * 2.1:
-                add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
-                return None
-            add_event('info', 'Copying %s from the disc (%.1f GB)' % ('video file ' + ', '.join(c + '.m2ts' for c in clips) if clips else 'all its files', need / 2**30))
+            os.makedirs(work, exist_ok=True)
             try:
-                copy_disc_files(mnt, work, clips, show)
-            except DiscReadError as e:
-                add_event('warn', "Method 2: the drive couldn't read the disc at %.1f of %.1f GB, the same as a plain file copy "
-                                  "would get on a computer (%s)" % (e.done / 2**30, e.total / 2**30, e))
+                bad = salvage_disc(t, work, maps, show)
+            finally:
+                umount_disc()
+            if bad is None:
                 return None
-        finally:
-            umount_disc()
+            lost = sum(b - a for spots in bad.values() for a, b in spots)
+        else:
+            lost, bad = 0, {}
+            shutil.rmtree(work, ignore_errors=True)
+            show('Method 2: getting ready', 0)
+            drive_ready()
+            mnt = mount_disc()
+            if not mnt or not os.path.isdir(os.path.join(mnt, 'VIDEO_TS')):
+                add_event('warn', "Method 2: couldn't open the disc's files to copy them")
+                return None
+            try:
+                need = path_size(mnt)
+                if shutil.disk_usage(stage).free < need * 2.1:
+                    add_event('warn', 'Not enough free space on the NAS to copy the disc (need about %.0f GB)' % (need * 2.1 / 2**30))
+                    return None
+                add_event('info', 'Copying all its files from the disc (%.1f GB)' % (need / 2**30))
+                try:
+                    copy_disc_files(mnt, work, show)
+                except DiscReadError as e:
+                    add_event('warn', "Method 2: the drive couldn't read the disc at %.1f of %.1f GB, the same as a plain file copy "
+                                      "would get on a computer (%s)" % (e.done / 2**30, e.total / 2**30, e))
+                    return None
+            finally:
+                umount_disc()
+        gaps = film_gaps(work, t['src'], bad) if lost else []
+        gone = sum(b - a for a, b in gaps or [])
+        if lost:
+            t['gap'] = gap_text(gaps) if gaps else '%.0f MB of the video is missing' % max(1, lost / 1e6)
+            add_event('warn', "The drive can't read %.1f MB of this disc: %s. Everything else is copied" % (lost / 1e6, t['gap']))
         step3 = 'Method 2, step 3 of 3: making the movie from the copy'
         show(step3 + ' (reading the copy)', 0)
         lines, _code, _secs = run_makemkv(['info', 'file:' + work])
@@ -2940,11 +3646,30 @@ def rip_from_copy(t, stage, want_path, show):
                 except Exception: pass
             add_event('warn', 'Method 2 failed too: %s' % ' | '.join(last_messages(lines)))
             return None
+        if lost:
+            try:
+                short = t['dur'] - (chapter_starts(os.path.join(stage, new[0]))[1] or t['dur'])
+            except Exception:
+                short = 0
+            if short > max(5.0, gone + 5, 0.02 * t['dur']):      # MakeMKV stopped at the gap instead of going past it
+                gone = max(gone, short)
+                t['gap'] = 'the movie is %d minutes shorter than on the disc' % max(1, round(short / 60))
+            if gone > SALV_ASK_SECS or gaps is None:
+                keep = False
+                try:
+                    keep = ask_about_gap(os.path.splitext(os.path.basename(want_path))[0], t['gap'])
+                finally:
+                    if not keep:
+                        os.remove(os.path.join(stage, new[0]))
+                if not keep:
+                    raise GapRefused("Title %d wasn't kept, as you chose: %s. %s" % (t['id'], t['gap'], SALV_NOTE))
         os.replace(os.path.join(stage, new[0]), want_path)
-        add_event('ok', 'Title #%d made with Method 2, from a copy of the disc' % t['id'])
+        done = True
+        add_event('ok', 'Title #%d made with Method 2, from a copy of the disc%s' % (t['id'], ' (%s)' % t['gap'] if lost else ''))
         return want_path
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if done or not bd:
+            drop_copy(stage)
 
 
 M3_DIR = '.method3'          # Method 3 saves the whole disc here first, then keeps the titles that came out right
@@ -3387,6 +4112,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
     total_bytes = max(1.0, sum(t['bytes'] for t in plan['titles']))
     done_bytes = 0.0
     made = []
+    gaps = []                                     # what's missing from titles on a damaged disc
     filed_early = 0
     early_at = [0.0]
     def early():                                  # a movie of this disc that's ripped and picked: file it now
@@ -3594,6 +4320,10 @@ def rip_disc(disc_id, home=False, home_guess=False):
                     f = rip_from_copy(t, stage, want_path, show)     # read the disc's files the ordinary way instead
                 except SwitchMethod:
                     f = None
+                except GapRefused:
+                    row['status'] = 'failed'
+                    eject()
+                    raise
                 finally:
                     d['step'] = None
                 secs = time.time() - fb0
@@ -3610,14 +4340,20 @@ def rip_disc(disc_id, home=False, home_guess=False):
             mark_careful(disc_id)
             eject()
             raise RuntimeError("Title %d didn't rip with Method 1 (straight from the disc) or Method 2 (from a copy of the disc's files). "
-                               "The drive can't read one spot of this disc. Clean it and try again; titles already ripped are kept." % tid)
+                               "The drive can't read one spot of this disc. Clean it and try again; titles already ripped are kept." % tid
+                               + (' ' + SALV_NOTE if os.path.isdir(os.path.join(stage, '.discfiles-map')) else ''))
         if os.path.basename(f) != want:
             os.replace(f, want_path)
             f = want_path
         own_like(f, share)
         size = os.path.getsize(f)
         append_line(DONE_TITLES, '%s|%d' % (want, size))
+        drop_copy(stage)                         # a copy Method 2 began before Method 1 did it after all
         row.update(status='done', pct=100, eta=0, secs=round(secs), gb=round(size / 2**30, 1))
+        if t.get('gap'):
+            row['note'] = t['gap']
+            gaps.append(t['gap'] if len(ids) == 1 else 'title %d: %s' % (i, t['gap']))
+            notify('A small gap in the movie', '%s: the disc has a damaged spot, so %s. The rest is fine.' % (disc['name'], gaps[-1]))
         if not probed['ok']:
             try:
                 probed['ok'] = apply_probe(f, d, tid, disc_f, final=True)
@@ -3680,7 +4416,7 @@ def rip_disc(disc_id, home=False, home_guess=False):
         except Exception:
             pass
         add_event('ok', "Finished ripping '%s' in %s. Every movie on it was already sent to be filed." % (disc['name'], took))
-    add_history('rip', label, 'Ripped %d title(s) in %s' % (len(made) + filed_early, took), d['poster'])
+    add_history('rip', label, 'Ripped %d title(s) in %s' % (len(made) + filed_early, took) + (' (damaged disc: %s)' % '; '.join(gaps) if gaps else ''), d['poster'])
     S['message'] = 'Ejecting'
     eject()
     notify('Disc done', '%s is ripped (%s). Insert the next disc.' % (disc['name'], took))
@@ -3735,6 +4471,7 @@ def note_long_rip(secs):
 
 def rip_loop():
     add_event('info', 'Rip Station started on the NAS - watching drive ' + DRIVE)
+    clear_old_copies()
     handled = last_seen = None
     empty = 0
     stopped = set()          # discs stopped or failed: never start again by themselves while they stay in
@@ -3756,6 +4493,8 @@ def rip_loop():
         if not MAKEMKV:
             S.update(phase='error', error={'text': "MakeMKV isn't installed in this container.", 'at': now_str()})
             time.sleep(3); continue
+        if DRIVE.startswith('/dev/sr') and not os.path.exists('/sys/block/' + os.path.basename(DRIVE)):
+            find_drive()                         # plugged in again under another name
         if not drive_present():
             S.update(phase='error', disc=None, volume=None,
                      error={'text': "The NAS doesn't see the Blu-ray drive (%s). Check that its USB cable is plugged into the NAS." % DRIVE, 'at': now_str()})
@@ -4239,12 +4978,13 @@ def mount_disc():
     return None
 
 
-def umount_disc():
+def umount_disc(lazy=False):
+    """lazy: the drive is gone or hangs, so let go of the disc without waiting for it."""
     if FAKE_MOUNT or FAKE_DISC:
         return
     try:
-        if os.path.ismount(MNT):
-            subprocess.run(['umount', MNT], capture_output=True, timeout=60)
+        if lazy or os.path.ismount(MNT):
+            subprocess.run(['umount'] + (['-l'] if lazy else []) + [MNT], capture_output=True, timeout=60)
     except Exception:
         pass
 
