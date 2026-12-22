@@ -65,6 +65,7 @@ def fake(args, on_progress=None, minlen=None):
 
 
 rs.run_makemkv = fake
+rs.shutil.which = (lambda real: lambda n, *a, **k: '/usr/bin/ffprobe' if n == 'ffprobe' else real(n, *a, **k))(rs.shutil.which)   # also where it isn't installed
 rs.chapter_starts = lambda p, timeout=120: ([], DURS.get(os.path.basename(p), 0) if os.path.getsize(p) >= 1000 else 12.0)
 killed = []
 rs.kill_makemkv = lambda: killed.append(1)
