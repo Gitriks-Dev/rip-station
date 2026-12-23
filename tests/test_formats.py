@@ -106,6 +106,11 @@ check('Dolby Vision layer spotted on the disc', f['video'], ['4K', 'HEVC 10-bit'
 f = rs.disc_formats([{**uhd, 30: 'MpegH HEVC Main10@L5.1 Dolby Vision'}])
 check('Dolby Vision named by MakeMKV', f['video'], ['4K', 'HEVC 10-bit', 'Dolby Vision + HDR10', '23.976 fps'])
 
+# 24.26.1: Dune names Dolby Vision only by its codec tag, so the page showed plain HDR10 for the whole rip
+dune = 'MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+MEL+RPU)'
+f = rs.disc_formats([{**uhd, 7: dune, 22: '65536', 30: dune}])
+check("Dolby Vision from MakeMKV's codec tag (Dune)", f['video'], ['4K', 'HEVC 10-bit', 'Dolby Vision profile 7 + HDR10', '23.976 fps'])
+
 # HDR10+ rides on the frames, not the header
 check('HDR10+ frame data spotted', rs.frames_have_hdr10plus('{"frames":[{"side_data_list":[{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}]}'), True)
 check('plain HDR10 frames', rs.frames_have_hdr10plus('{"frames":[{"side_data_list":[{"side_data_type":"Mastering display metadata"}]}]}'), False)

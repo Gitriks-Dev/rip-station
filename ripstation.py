@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, stat, struct, threading, su
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.26.0'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.26.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -656,7 +656,10 @@ def disc_formats(streams):
         # Dolby Vision on an Ultra HD Blu-ray is a second, 1080p HEVC picture layer (the enhancement layer)
         el = video[0] == '4K' and any(video_codec(' '.join(str(st.get(k, '')) for k in (5, 6, 7))) == 'HEVC'
                                       and (st.get(19) or '').startswith('1920x') for st in extra_video)
-        if 'DOLBY VISION' in u or 'DOVI' in u or el: hdr.append('Dolby Vision')
+        # MakeMKV joins the two layers and names them by codec tag: 'MpegH HEVC Main10@L5.1 (dvhe.07.06 BL+MEL+RPU)'
+        dv = re.search(r'\bDV(?:HE|H1)\.(\d+)', u)
+        if dv: hdr.append('Dolby Vision profile %d' % int(dv.group(1)))
+        elif 'DOLBY VISION' in u or 'DOVI' in u or el: hdr.append('Dolby Vision')
         if 'HDR10+' in u: hdr.append('HDR10+')
         elif 'HDR' in u or 'SMPTE 2084' in u or 'PQ' in u.split(): hdr.append('HDR10')
         elif video[0] == '4K' and video[1] == 'HEVC 10-bit':

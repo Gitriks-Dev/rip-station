@@ -11,6 +11,11 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.26.1] - 2026-12-23
+
+### Fixed
+- **The Dolby Vision logo shows from the start of a rip.** Dune was shown as plain HDR10 while it ripped, although the disc has Dolby Vision. MakeMKV did say so, but in a short code Rip Station didn't recognize, so the logo only appeared once the movie was finished. The movie itself was never affected.
+
 ## [24.26.0] - 2026-12-22
 
 ### Added
