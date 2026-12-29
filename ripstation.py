@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, stat, struct, threading, su
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.26.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.26.3'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -3268,11 +3268,11 @@ def reopen_disc(work, tick):
 
 
 def recover_drive(work, tick, hands=False):
-    """The drive dropped the disc: gets it back by waiting, then by restarting its USB connection, and else asks for
-    the cable to be unplugged and plugged in again. hands: go straight to asking.
-    A drive that was just plugged in says the disc is ready well before it can be read (a 4K disc takes a while to
-    spin up), so every step keeps trying for a few minutes. While it waits for the cable it also tries by itself now
-    and then: the drive may have recovered, or the replug may have gone unseen.
+    """The drive dropped the disc: gets it back by waiting. If it's gone altogether its USB connection is restarted. A
+    drive that locked up on a damaged spot still says the disc is ready but nothing opens, and only opening the tray
+    frees it: not a USB restart, and not unplugging it with the disc left in (Blade Runner, Dec 29, 2026). So the tray
+    is opened here, and someone is asked to push it back in. hands: go straight to that.
+    While it waits it also tries by itself now and then, in case nothing was seen to change.
     Returns the mounted disc, or None after SALV_WAIT_HOURS."""
     def wait(secs):
         end = time.time() + secs
@@ -3304,38 +3304,51 @@ def recover_drive(work, tick, hands=False):
         if mnt:
             add_event('ok', 'The drive is back')
             return mnt
-        add_event('info', "Restarting the drive's USB connection")
-        if usb_reset(drive_usb()[0]):
+        gone = not there()
+        if gone:
+            add_event('info', "Restarting the drive's USB connection")
+        if gone and usb_reset(drive_usb()[0]):
             wait(10)
             mnt = try_open(SALV_SPIN_SECS)
             if mnt:
                 add_event('ok', 'The drive is back after restarting its USB connection')
                 return mnt
-    ask = 'Unplug the disc drive from the NAS, wait a minute, and plug it back in with the disc in it. It carries on by itself.'
+
+    def ask():
+        """Opens the tray and says what to do. Returns what the page says while it waits."""
+        tick('Method 2: the drive locked up, opening its tray')
+        eject()
+        wait(6)
+        if find_drive() and drive_status() in (1, 2):        # empty or tray open; a drive that's gone says neither
+            text = 'The drive locked up, so its tray was opened. Push it back in with the disc still in it. It carries on by itself.'
+            add_event('warn', text)
+            notify('Push the disc tray back in', text)
+            return 'Method 2 is waiting for you: push the tray back in, with the disc in it'
+        text = "The drive locked up and its tray didn't open. Unplug the drive from the NAS, plug it back in, take the disc out and put it in again. It carries on by itself."
+        add_event('warn', text)
+        notify('Replug the disc drive', text)
+        return 'Method 2 is waiting for you: replug the drive, then take the disc out and put it in again'
+
     num = drive_usb()[1]
-    start = time.time()
-    end, asked, away, tries, since = start + SALV_WAIT_HOURS * 3600, 0, False, 0, start
+    end, asked, away, tries, since = time.time() + SALV_WAIT_HOURS * 3600, 0, False, 0, time.time()
+    todo = None
     while time.time() < end:
-        if not asked:
-            asked = 1
-            add_event('warn', 'The drive needs a hand. ' + ask)
-            notify('Replug the disc drive', ask)
-        tick('Method 2 is waiting for you: unplug the drive, wait a minute, plug it back in')
+        if not todo:
+            asked += 1
+            todo = ask()
+        tick(todo)
         ok = there()
         if not ok or drive_usb()[1] != num:
             away = True
         mnt = None
         if ok and away:
-            add_event('info', 'The drive was plugged in again. Waiting for it to read the disc')
-            tick('Method 2: the drive is plugged in again, waiting for it to read the disc (up to a few minutes)')
+            add_event('info', 'The disc is back in the drive. Waiting for the drive to read it')
+            tick('Method 2: the disc is back in, waiting for the drive to read it (up to a few minutes)')
             wait(10)
             mnt = try_open(SALV_SPIN_SECS)
             away, num, since = False, drive_usb()[1], time.time()
             if not mnt and asked < 3:
-                asked += 1
-                ask = "The drive is plugged in, but it still can't read the disc. Unplug it again (its power cable too, if it has one), wait a minute, and plug it back in."
-                add_event('warn', ask)
-                notify('Replug the disc drive', ask)
+                todo = None
         elif ok and time.time() - since >= (60 if tries < 10 and not hands else 600):
             tries, since = tries + 1, time.time()
             mnt = try_open(0)
@@ -4232,6 +4245,10 @@ def rip_disc(disc_id, home=False, home_guess=False):
             add_event('info', 'Removed %s, left half-written by a rip that was cut off' % x)
         f = None
         R.switch = False
+        maps = os.path.join(stage, '.discfiles-map')
+        if R.method == 1 and d.get('want') != 1 and not home and len(ids) == 1 and os.path.isdir(maps) and os.listdir(maps):
+            R.method = d['want'] = 2                    # Method 1 would only lock up the drive on the same spot again
+            add_event('info', 'An unfinished Method 2 copy of this disc is here, so it carries on with Method 2')
         while True:
             if R.switch and R.method == 3:              # Method 3 was picked on the page before anything was ripped
                 R.switch = False

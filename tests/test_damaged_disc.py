@@ -81,7 +81,7 @@ sim = {}
 def reset_sim(**k):
     sim.clear()
     sim.update(bad=set(), drops=set(), down=False, locked=False, lock_after_drop=False, resets_help=True, reads=[], status=rs.CDS_DISC_OK,
-               resets=0, infos=0, gone_polls=0, key=True)
+               resets=0, infos=0, tray=0, ejects=0, tray_works=True, gone_polls=0, key=True)
     sim.update(k)
     events.clear()
     alerts.clear()
@@ -111,7 +111,18 @@ def usb_reset(dev):
     return True
 
 
+def eject():
+    sim['ejects'] += 1
+    if sim['tray_works']:
+        sim['tray'] = 3                                           # open for a few looks, then someone pushes it in
+
+
 def drive_status():
+    if sim['tray']:
+        sim['tray'] -= 1
+        if not sim['tray']:
+            sim['down'] = False
+        return 2
     if sim['down'] and 'Replug the disc drive' in alerts:         # it's unplugged and plugged back in
         sim['gone_polls'] += 1
         if sim['gone_polls'] > 2:
@@ -141,7 +152,7 @@ def makemkv(args, on_progress=None, minlen=None):
     return ['MSG:5036,0,1,"Copy complete. 1 titles saved."'], 0, 1
 
 
-rs.disc_pread, rs.usb_reset, rs.drive_status, rs.run_makemkv = pread, usb_reset, drive_status, makemkv
+rs.disc_pread, rs.usb_reset, rs.drive_status, rs.run_makemkv, rs.eject = pread, usb_reset, drive_status, makemkv, eject
 rs.drive_ready = lambda *a, **k: True
 real_time = rs.time
 clock = [1000.0]
@@ -199,10 +210,21 @@ check('the drive drops out and a USB restart helps', (bool(f), missing(), sim['r
 f, t, st = run('relock', drops={20}, lock_after_drop=True)
 check('the 4K lock is back after a drop: the disc is opened in MakeMKV again', (bool(f), missing(), sim['infos'] > 0), (True, [20], True))
 
-f, t, st = run('replug', drops={20, 21}, resets_help=False)
-check('needs a replug: the phone is told, then it carries on by itself', (bool(f), missing(), 'Replug the disc drive' in alerts), (True, [20, 21], True))
+f, t, st = run('tray', drops={20, 21}, resets_help=False)
+check('the drive locks up: its tray is opened, and it carries on once that is pushed in', (bool(f), missing(), set(alerts)), (True, [20, 21], {'Push the disc tray back in'}))
 
-# Blade Runner, Dec 29, 2026: the replugged drive said the disc was ready, but MakeMKV couldn't open it yet because it
+f, t, st = run('replug', drops={20, 21}, resets_help=False, tray_works=False)
+check('needs a replug: the tray does not open: the phone is told, then it carries on by itself', (bool(f), missing(), 'Replug the disc drive' in alerts), (True, [20, 21], True))
+
+# Blade Runner, Dec 29, 2026: a locked-up drive says the disc is ready, but nothing opens. No USB restart then, just the tray
+real_reopen = rs.reopen_disc
+rs.reopen_disc = lambda work, tick: real_reopen(work, tick) if sim['ejects'] and not sim['tray'] else None
+reset_sim()
+check('locked up but "ready": straight to the tray', (rs.recover_drive(os.path.join(tmp, 'nothing'), lambda *a: None), sim['resets'], alerts),
+      (disc_dir, 0, ['Push the disc tray back in']))
+rs.reopen_disc = real_reopen
+
+# the replugged drive said the disc was ready, but MakeMKV couldn't open it yet because it
 # was still spinning up. It was tried once and then another replug was asked for, over and over.
 real_reopen = rs.reopen_disc
 
@@ -218,13 +240,13 @@ def spinning_up(fails):
 
 
 rs.reopen_disc = spinning_up(5)
-f, t, st = run('spinup', drops={20}, resets_help=False)
+f, t, st = run('spinup', drops={20}, resets_help=False, tray_works=False)
 check('a replugged drive that takes a while to read the disc: asked once, then carries on', (bool(f), missing(), alerts.count('Replug the disc drive')), (True, [20], 1))
 
 # the drive never looks unplugged (the replug went unseen, or it recovered by itself): it's tried anyway
 rs.reopen_disc = spinning_up(2)
 rs.drive_status, status_was = (lambda: rs.CDS_DISC_OK), rs.drive_status
-reset_sim()
+reset_sim(tray_works=False)
 t0 = clock[0]
 check('works again without a replug being seen: carries on by itself', rs.recover_drive(os.path.join(tmp, 'nothing'), lambda *a: None), disc_dir)
 check('and within minutes', clock[0] - t0 < 1200)
@@ -254,7 +276,7 @@ check('a lock that stays on: gives up and says why', (rs.rip_from_copy(title(), 
 rs.run_makemkv = real_mk
 
 # never comes back: gives up after the wait, keeps the copy; the next try carries on and the bad spot gets another chance
-reset_sim(drops={20}, resets_help=False)
+reset_sim(drops={20}, resets_help=False, tray_works=False)
 rs.drive_status = lambda: -1 if sim['down'] else rs.CDS_DISC_OK
 st = os.path.join(tmp, 'later')
 os.makedirs(st)
@@ -347,6 +369,20 @@ rs.rip_disc('DAMAGED MOVIE|1')
 row = rs.S['disc']['titles'][0]
 check('the page says what is missing', (row['status'], row['note']), ('done', 'about 5 seconds are missing at 0:01:05'))
 check('so does the history', 'damaged disc: about 5 seconds are missing at 0:01:05' in hist[-1])
+
+
+# the disc again after a restart in the middle of the copy: Method 2 carries on, without Method 1 locking up the drive first
+disc['name'] = 'CUT SHORT'
+stage = os.path.join(tmp, 'movies', rs.STAGE_DIR, 'CUT SHORT')
+os.makedirs(os.path.join(stage, '.discfiles-map'), exist_ok=True)
+with open(os.path.join(stage, '.discfiles-map', '00055'), 'wb') as fh:
+    fh.write(bytes([rs.S_TODO]) * 3)
+reset_sim()
+direct = []
+mk_was = rs.run_makemkv
+rs.run_makemkv = lambda a, *b, **k: (direct.append(a) if a[0] == 'mkv' and a[1].startswith('dev:') else None, mk_was(a, *b, **k))[1]
+rs.rip_disc('CUT SHORT|1')
+check('an unfinished copy: straight to Method 2', (direct, rs.S['disc']['titles'][0]['status'], any('unfinished Method 2 copy' in e for e in events)), ([], 'done', True))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('\nall passed' if not bad else '\n%d failed' % bad)

@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.26.3] - 2026-12-29
+
+### Changed
+- **When the drive locks up on a damaged spot, Method 2 opens the tray by itself** and your phone tells you to push it back in. It used to ask you to unplug the drive, but with Blade Runner that didn't help and ejecting the disc did. You're only asked to unplug it if the tray doesn't open.
+- A disc with an unfinished Method 2 copy goes straight on with Method 2. It used to start with Method 1 again, which would lock up the drive on the same spot.
+
 ## [24.26.2] - 2026-12-29
 
 ### Fixed
