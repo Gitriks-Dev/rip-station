@@ -23,6 +23,10 @@ check('phone: the status gets its own row', bool(re.search(r'\.state\{order:9;fl
 check('phone: hardware tiles in 3 columns', 'repeat(3,minmax(0,1fr))' in phone, True)
 check('fold open/closed survives a refresh', "addEventListener('toggle'" in ui, True)
 
+# the Upscaler button is only there while there's something to upscale (or its page is open)
+check('Upscaler button hidden when idle', "$('bUps').hidden=!k&&!$('ups').classList.contains('open')" in ui, True)
+check('a hidden button really hides', bool(re.search(r'\[hidden\]\{display:none ?!important', ui)), True)
+
 # epRanges, run in node when it's there
 src = re.search(r'function epRanges\(ns\)\{.*?\n\}', ui, re.S).group(0)
 node = shutil.which('node')

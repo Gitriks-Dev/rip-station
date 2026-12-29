@@ -11,6 +11,12 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.26.4] - 2026-12-29
+
+### Changed
+- **The Upscaler button is hidden now that the Pokémon show is finished.** It only comes back while there's something to upscale, such as after you rip another Pokémon DVD, and goes away again when that's done. Your upscaled episodes stay as they are.
+- Pokémon movies on Blu-ray no longer say that they won't be upscaled.
+
 ## [24.26.3] - 2026-12-29
 
 ### Changed

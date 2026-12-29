@@ -390,6 +390,7 @@ body{zoom:var(--z,1)}
 .drow .w em{font-style:normal;color:var(--faint);font-size:12.5px;margin-right:6px}
 .drow .w span{color:var(--dim)}
 .drow small{display:block;color:var(--faint);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn[hidden]{display:none!important}
 .pball{display:inline-block;flex:none;width:18px;height:18px;background:url(/logo/pokeball) center/contain no-repeat;vertical-align:middle}
 .pk{display:flex;align-items:center;gap:10px;margin:14px 0 0;color:var(--dim);font-size:14.5px}
 .pk .pball{width:26px;height:26px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35))}
@@ -898,7 +899,8 @@ function renderTop(){
   html($('bLog'),ic('list')+'<span class="t">Activity</span>');
   html($('bLib'),ic('filmStrip')+'<span class="t">Library</span>'); html($('libX'),ic('x'));
   { const us=S.upscale||{}, k=(us.pair||[]).length?'!':String((us.waiting||0)+(us.working||0)+(us.filing||0)||'');
-    html($('bUps'),(HAS('pokeball')?'<i class="pball" aria-hidden="true"></i>':ic('television'))+'<span class="t">Upscaler</span>'+(k?'<span class="cnt'+(k==='!'?' hey':'')+'">'+esc(k)+'</span>':'')); html($('upsX'),ic('x')) }
+    html($('bUps'),(HAS('pokeball')?'<i class="pball" aria-hidden="true"></i>':ic('television'))+'<span class="t">Upscaler</span>'+(k?'<span class="cnt'+(k==='!'?' hey':'')+'">'+esc(k)+'</span>':'')); html($('upsX'),ic('x'));
+    $('bUps').hidden=!k&&!$('ups').classList.contains('open') }   // only there while there's upscaling to do (or its page is open)
   html($('railX'),ic('x'));
 }
 
@@ -1069,7 +1071,7 @@ function renderStage(){
     if(d.kind==='Movie'&&d.films) h+='<p class="films">This disc holds '+d.films.length+' movies. Each one is ripped and filed on its own.'+(d.films.every(f=>f.pick)?'':' Pick each one so it gets the right name.')+'</p><div class="pickrow">'+d.films.map(f=>'<button class="btn sm" data-pick="disc" data-part="'+f.n+'" data-mins="'+f.minutes+'" data-q="'+esc(f.pick?f.pick.name+(f.pick.year?' '+f.pick.year:''):nice(d.show||d.name).replace(/\s*\b(movies?|films?)\b.*$/i,''))+'">'+ic('magnifyingGlass')+'<span class="t">'+(f.pick?esc(f.pick.name):'Pick movie '+f.n)+'</span></button>').join(' ')+'</div>';
     else if(d.kind==='Movie') h+='<div class="pickrow"><button class="btn sm" data-pick="disc" data-q="'+esc(d.pick?d.pick.name+(d.pick.year?' '+d.pick.year:''):nice(d.name))+'">'+ic('magnifyingGlass')+'<span class="t">'+(d.pick?'Change movie':'Not this movie?')+'</span></button>'+(d.pick?'<small>Picked by you</small>':'')+'</div>';
     if(!fam) h+='<div class="kindrow"><button class="btn sm quiet" type="button" data-kind="1">'+ic('disc')+'<span class="t">'+(d.told?'Change what this disc is':'Wrong kind of disc?')+'</span></button>'+(d.told?'<small>Set by you: '+esc(d.told)+'</small>':'')+'</div>';
-    if(d.pokemon) h+='<p class="pk"><i class="pball" role="img" aria-label="Pokémon"></i><span>'+(/^dvd/.test(art.dataset.media)?'<b>Pokémon DVD.</b> Once it\'s filed, each episode goes to the Upscaler for a 1080p version.':'<b>Pokémon.</b> Not a DVD, so it won\'t be upscaled.')+'</span></p>';
+    if(d.pokemon) h+='<p class="pk"><i class="pball" role="img" aria-label="Pokémon"></i><span>'+(/^dvd/.test(art.dataset.media)?'<b>Pokémon DVD.</b> Once it\'s filed, each episode goes to the Upscaler for a 1080p version.':'<b>Pokémon</b>')+'</span></p>';
     h+=fmtHTML(d.formats,art.dataset.fmt);
     if(r.phase==='deciding'&&r.decision) h+='<div class="ask"><p>'+esc(r.decision.text)+'</p><div class="acts">'+btn({cmd:'decide-yes',label:r.decision.yes||'Rip anyway',cls:'go'})+btn({cmd:'decide-no',label:r.decision.no||'Skip this disc'})+'</div></div>';
     else h+='<div class="readout"><div class="pct" id="pct"'+(r.phase==='ripping'?' data-live="1"':'')+'></div><div class="eta"><b id="eta1"></b><span id="eta2"></span></div></div>'+
