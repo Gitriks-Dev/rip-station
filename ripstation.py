@@ -10,7 +10,7 @@ import os, re, sys, json, time, glob, shutil, errno, stat, struct, threading, su
 import urllib.request, urllib.error, urllib.parse, collections, fcntl, hashlib, ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '24.26.1'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
+VERSION = '24.26.2'   # MAJOR.MINOR.PATCH - bump with every change and add a CHANGELOG.md entry
 
 # ---------------- settings (docker-compose environment) ----------------
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -2821,6 +2821,8 @@ SALV_BLOCK = SALV_UNIT * 10              # about 2 MB, copied and remembered as 
 S_TODO, S_DONE, S_BAD, S_SKIP = 0, 1, 2, 4   # S_BAD: failed to read; S_SKIP: jumped over, tried again at the end
 SALV_JUMP = 512                          # jump at most this many pieces (about 1 GB)
 SALV_READ_SECS = 240                     # one read that takes longer than this: the drive hangs
+SALV_SPIN_SECS = 240                     # how long a drive that was just plugged in gets to read the disc
+SALV_RETRY_SECS = 15                     # and how often it's tried in that time
 SALV_WAIT_HOURS = 12                     # how long to wait for the drive to be plugged in again
 SALV_KEEP_DAYS = 14                      # an unfinished copy is cleaned up after this long
 SALV_ASK_SECS = 30                       # ask before filing a movie that misses more than this
@@ -3243,80 +3245,104 @@ def same_disc(mnt, work):
 
 def reopen_disc(work, tick):
     """Has MakeMKV open the disc again, which keeps a 4K disc's lock off until the disc is ejected or the drive drops
-    out, and mounts it. Returns the mount, or None when the disc doesn't read."""
+    out, and mounts it. Returns the mount, or None when the disc doesn't read; the log then says which part failed."""
     R.stuck = False
     lines, _code, _secs = run_makemkv(['info', 'dev:' + DRIVE], lambda *_a: tick())
     R.stuck = False                                  # a drive that hangs here is dealt with here, not by ejecting
     if R.cancel:
         raise Cancelled()
     if not FAKE_MOUNT and not parse_info(lines)['titles']:
+        # MakeMKV's own word on the drive: 0 = no disc seen (also while it's still spinning up), 2 = disc in, 3 = loading
+        state = next((m.group(1) for m in (re.match(r'^DRV:\d+,(\d+),.*"%s"$' % re.escape(DRIVE), l) for l in lines) if m), 'not listed')
+        add_event('debug', 'Opening the disc again failed: MakeMKV found no titles (drive state %s, status %s, USB number %s)'
+                  % (state, drive_status(), drive_usb()[1]))
         return None
     mnt = mount_disc()
-    return mnt if mnt and same_disc(mnt, work) is not False else None
+    if not mnt:
+        add_event('debug', "Opening the disc again failed: MakeMKV reads it, but the disc's files don't open")
+        return None
+    if same_disc(mnt, work) is False:
+        add_event('warn', 'The disc in the drive is not the one that was being copied. Put that one back in')
+        return None
+    return mnt
 
 
 def recover_drive(work, tick, hands=False):
     """The drive dropped the disc: gets it back by waiting, then by restarting its USB connection, and else asks for
-    the cable to be unplugged and plugged in again, and waits for that. hands: go straight to asking.
+    the cable to be unplugged and plugged in again. hands: go straight to asking.
+    A drive that was just plugged in says the disc is ready well before it can be read (a 4K disc takes a while to
+    spin up), so every step keeps trying for a few minutes. While it waits for the cable it also tries by itself now
+    and then: the drive may have recovered, or the replug may have gone unseen.
     Returns the mounted disc, or None after SALV_WAIT_HOURS."""
-    def ready(secs):
-        end = time.time() + secs
-        while time.time() < end:
-            if find_drive() and drive_status() == CDS_DISC_OK:
-                wait(10)
-                return True
-            wait(3)
-        return False
-
     def wait(secs):
         end = time.time() + secs
         while time.time() < end:
             tick()
             time.sleep(min(1, secs))
 
+    def there():
+        return find_drive() and drive_status() == CDS_DISC_OK
+
+    def try_open(secs):
+        end = time.time() + secs
+        while True:
+            if there():
+                mnt = reopen_disc(work, tick)
+                if mnt:
+                    return mnt
+                umount_disc(lazy=True)
+            if time.time() >= end:
+                return None
+            wait(SALV_RETRY_SECS)
+
     umount_disc(lazy=True)
-    dev, num = drive_usb()
     if not hands:
         tick('Method 2: the drive dropped out, getting it back')
         add_event('warn', 'The drive dropped out. What was copied so far is kept; trying to get the drive back')
-        for reset in (False, True):
-            if reset:
-                add_event('info', "Restarting the drive's USB connection")
-                if not usb_reset(dev):
-                    break
-            if ready(60):
-                mnt = reopen_disc(work, tick)
-                if mnt:
-                    add_event('ok', 'The drive is back' + (' after restarting its USB connection' if reset else ''))
-                    return mnt
-                umount_disc(lazy=True)
-        dev, num = drive_usb()
+        wait(10)
+        mnt = try_open(45)
+        if mnt:
+            add_event('ok', 'The drive is back')
+            return mnt
+        add_event('info', "Restarting the drive's USB connection")
+        if usb_reset(drive_usb()[0]):
+            wait(10)
+            mnt = try_open(SALV_SPIN_SECS)
+            if mnt:
+                add_event('ok', 'The drive is back after restarting its USB connection')
+                return mnt
     ask = 'Unplug the disc drive from the NAS, wait a minute, and plug it back in with the disc in it. It carries on by itself.'
-    end, asked = time.time() + SALV_WAIT_HOURS * 3600, 0
+    num = drive_usb()[1]
+    start = time.time()
+    end, asked, away, tries, since = start + SALV_WAIT_HOURS * 3600, 0, False, 0, start
     while time.time() < end:
-        if asked < 3:
-            asked += 1
+        if not asked:
+            asked = 1
             add_event('warn', 'The drive needs a hand. ' + ask)
             notify('Replug the disc drive', ask)
-        away = False
-        while time.time() < end:
-            tick('Method 2 is waiting for you: unplug the drive, wait a minute, plug it back in')
-            there = find_drive() and drive_status() == CDS_DISC_OK
-            if not there or drive_usb()[1] != num:
-                away = True
-            if there and away:
-                break
-            wait(3)
-        else:
-            break
-        wait(10)
-        tick('Method 2: opening the disc again')
-        mnt = reopen_disc(work, tick)
+        tick('Method 2 is waiting for you: unplug the drive, wait a minute, plug it back in')
+        ok = there()
+        if not ok or drive_usb()[1] != num:
+            away = True
+        mnt = None
+        if ok and away:
+            add_event('info', 'The drive was plugged in again. Waiting for it to read the disc')
+            tick('Method 2: the drive is plugged in again, waiting for it to read the disc (up to a few minutes)')
+            wait(10)
+            mnt = try_open(SALV_SPIN_SECS)
+            away, num, since = False, drive_usb()[1], time.time()
+            if not mnt and asked < 3:
+                asked += 1
+                ask = "The drive is plugged in, but it still can't read the disc. Unplug it again (its power cable too, if it has one), wait a minute, and plug it back in."
+                add_event('warn', ask)
+                notify('Replug the disc drive', ask)
+        elif ok and time.time() - since >= (60 if tries < 10 and not hands else 600):
+            tries, since = tries + 1, time.time()
+            mnt = try_open(0)
         if mnt:
             add_event('ok', 'The drive is back, carrying on with the copy')
             return mnt
-        umount_disc(lazy=True)
-        num = drive_usb()[1]
+        wait(3)
     add_event('warn', "The drive didn't come back within %d hours" % SALV_WAIT_HOURS)
     return None
 
@@ -3393,7 +3419,7 @@ def salvage_disc(t, work, maps, show):
             with open(p, 'wb') as fh:
                 fh.write(old.replace(bytes([S_BAD]), bytes([S_TODO])).replace(bytes([S_SKIP]), bytes([S_TODO])))
         add_event('info', 'Carrying on with the copy that was started earlier')
-    clips, sizes, hashes, stuck, locked = [], {}, {}, 0, 0
+    clips, sizes, hashes, stuck, locked, nokey = [], {}, {}, 0, 0, 0
     speed = [time.time(), None]
 
     def copied():
@@ -3415,6 +3441,10 @@ def salvage_disc(t, work, maps, show):
                     tick()
                     mnt = mount_disc()
                     if not got:
+                        nokey += bool(mnt)
+                        if nokey >= 2:                           # the disc opens fine: plugging the drive in again won't help
+                            add_event('warn', "Method 2: MakeMKV didn't make the disc's key file, so the disc can't be copied")
+                            return None
                         raise OSError(5, "MakeMKV didn't write the disc key file")
                     if not mnt:
                         raise OSError(5, "the disc doesn't open")
@@ -3454,6 +3484,9 @@ def salvage_disc(t, work, maps, show):
                     if result != 'done':
                         break
             except OSError as e:
+                if e.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS):    # it's the NAS, not the drive
+                    add_event('warn', "Method 2: the copy can't be saved on the NAS (%s)" % e.strerror)
+                    return None
                 add_event('info', 'Method 2: the drive had trouble (%s)' % (e.strerror or e))
                 result = 'dropped'
         if result == 'done':

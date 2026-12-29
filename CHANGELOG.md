@@ -11,6 +11,14 @@ The page shows the running version at the bottom of the settings panel (gear ico
 
 ## [Unreleased]
 
+## [24.26.2] - 2026-12-29
+
+### Fixed
+- **Method 2 carries on after you plug the drive back in.** With Blade Runner it kept asking to unplug the drive again, even right after that was done. The drive needs a while before it can read a 4K disc, and Rip Station tried only once, too early. It now keeps trying for about 4 minutes after a replug, and the page says it's waiting for the drive.
+- While it waits for you, it also tries the drive by itself now and then, and carries on if the drive works again.
+- Method 2 no longer asks for a replug when the drive isn't the problem, such as when the NAS is full. It says what's wrong instead.
+- The log now says why the disc didn't open again.
+
 ## [24.26.1] - 2026-12-23
 
 ### Fixed

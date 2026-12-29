@@ -202,6 +202,45 @@ check('the 4K lock is back after a drop: the disc is opened in MakeMKV again', (
 f, t, st = run('replug', drops={20, 21}, resets_help=False)
 check('needs a replug: the phone is told, then it carries on by itself', (bool(f), missing(), 'Replug the disc drive' in alerts), (True, [20, 21], True))
 
+# Blade Runner, Dec 29, 2026: the replugged drive said the disc was ready, but MakeMKV couldn't open it yet because it
+# was still spinning up. It was tried once and then another replug was asked for, over and over.
+real_reopen = rs.reopen_disc
+
+
+def spinning_up(fails):
+    left = [fails]
+    def reopen(work, tick):
+        if 'Replug the disc drive' in alerts and left[0] > 0:
+            left[0] -= 1
+            return None
+        return real_reopen(work, tick) if 'Replug the disc drive' in alerts else None
+    return reopen
+
+
+rs.reopen_disc = spinning_up(5)
+f, t, st = run('spinup', drops={20}, resets_help=False)
+check('a replugged drive that takes a while to read the disc: asked once, then carries on', (bool(f), missing(), alerts.count('Replug the disc drive')), (True, [20], 1))
+
+# the drive never looks unplugged (the replug went unseen, or it recovered by itself): it's tried anyway
+rs.reopen_disc = spinning_up(2)
+rs.drive_status, status_was = (lambda: rs.CDS_DISC_OK), rs.drive_status
+reset_sim()
+t0 = clock[0]
+check('works again without a replug being seen: carries on by itself', rs.recover_drive(os.path.join(tmp, 'nothing'), lambda *a: None), disc_dir)
+check('and within minutes', clock[0] - t0 < 1200)
+rs.drive_status, rs.reopen_disc = status_was, real_reopen
+
+f, t, st = run('nokey', key=False)
+check("no key file though the disc opens: gives up and says why, no replug asked", (f, alerts, any('key file' in e for e in events)), (None, [], True))
+
+real_small = rs.copy_small_files
+def full(*a):
+    raise OSError(28, 'No space left on device')
+rs.copy_small_files = full
+f, t, st = run('full')
+check('the NAS is full: says so, no replug asked', (f, alerts, any("can't be saved on the NAS" in e for e in events)), (None, [], True))
+rs.copy_small_files = real_small
+
 f, t, st = run('lastdrop', drops={35}, resets_help=False)
 check('it drops on the very last piece: no replug needed, the copy is done', (bool(f), missing(), sim['resets'], alerts), (True, [35], 0, []))
 
